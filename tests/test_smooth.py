@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 
 from clear_my_ears import dfn
-from clear_my_ears.smooth import Smoother
+from clear_my_ears.smooth import Smoother, press
 
 WIDTHS = dfn.erb_widths()
 STARTS = np.concatenate(([0], np.cumsum(WIDTHS)[:-1]))
@@ -50,6 +50,38 @@ def test_softens_a_burst_between_words(smoother):
     crowd[115] *= 6  # a consonant the model missed: 16 dB above the crowd
     left = np.array([c + v - smoother(c + v, v) for c, v in zip(crowd, voice)])
     assert 2 < db(left[115]) - db(crowd[:100]) < 11
+
+
+def test_press_only_moves_doubtful_estimates():
+    mix = np.full(4, 1 + 1j)
+    np.testing.assert_allclose(np.abs(press(mix, mix * [1, 0.25, 1e-6, 0]) / mix), [1, 0.25**0.65, 0, 0], atol=1e-4)
+
+
+def talking(n, missed):
+    """Crowd plus a voice from frame 100; the estimate has all of it except in the `missed` cells."""
+    crowd = crowd_frames(n)
+    voice = crowd_frames(n, seed=1) * 10
+    voice[:100] = 0
+    estimate = voice.copy()
+    estimate[missed] = 0
+    return crowd, voice, estimate
+
+
+def test_holds_down_words_the_estimate_misses_in_some_bands(smoother):
+    # Four frames in every twenty, the lower bands are missed altogether.
+    missed = np.zeros((300, dfn.BINS), dtype=bool)
+    missed[:, :100] = ((np.arange(300) >= 120) & (np.arange(300) % 20 < 4))[:, None]
+    crowd, voice, estimate = talking(300, missed)
+    left = np.array([c + v - smoother(c + v, e) for c, v, e in zip(crowd, voice, estimate)])
+    assert db((crowd + voice)[missed]) - db(crowd) > 18  # what plain subtraction lets through
+    assert db(left[missed]) - db(crowd) < 7
+
+
+def test_a_roar_during_commentary_is_kept(smoother):
+    crowd, voice, estimate = talking(400, np.zeros((400, dfn.BINS), dtype=bool))
+    crowd[200:] *= 4  # 12 dB up while the announcer keeps talking
+    left = np.array([c + v - smoother(c + v, e) for c, v, e in zip(crowd, voice, estimate)])
+    assert abs(db(left[230:]) - db(crowd[230:])) < 2
 
 
 def test_background_is_steadier_than_with_plain_subtraction(speech, crowd):

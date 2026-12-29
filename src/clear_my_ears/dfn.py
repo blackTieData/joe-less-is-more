@@ -14,7 +14,7 @@ import numpy as np
 import onnxruntime as ort
 
 from . import model as _model
-from .smooth import Smoother
+from .smooth import Smoother, press
 
 SR = 48000
 FFT = 960
@@ -95,7 +95,7 @@ class SpeechEstimator:
         self._band_of_bin = np.repeat(np.arange(NB_ERB), widths)
         self._band_start = np.concatenate(([0], np.cumsum(widths)[:-1]))
         self._band_size = widths.astype(np.float32)
-        self.smooth = smooth  # shape the estimate so that subtracting it leaves an even background
+        self.smooth = smooth  # shape the estimate for subtraction: thorough, and leaving an even background
         self.lsnr_db = 0.0
         self.reset()
 
@@ -187,7 +187,7 @@ class SpeechEstimator:
             c = c[..., 0] + 1j * c[..., 1]
             speech[:NB_DF] = np.einsum("kf,fk->f", self._spec[:, :NB_DF], c)
         if self._smoother:
-            speech = self._smoother(target, speech)
+            speech = self._smoother(target, press(target, speech))
         return self._synthesis(speech.astype(np.complex64))
 
     def process(self, x: np.ndarray) -> np.ndarray:
