@@ -219,7 +219,7 @@ def test_the_correction_signal_counts_once():
     import os
     import signal
 
-    button = cli.Button()
+    button = cli.Button("SIGUSR2")
     assert button() is False
     os.kill(os.getpid(), signal.SIGUSR2)
     assert button() is True and button() is False

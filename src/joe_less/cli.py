@@ -28,12 +28,12 @@ class Switch:
 
 
 class Button:
-    """Pressed by SIGUSR2 (e.g. `pkill -USR2 -x joe-less`); each press is reported once."""
+    """Pressed by a signal (e.g. `pkill -USR2 -x joe-less`); each press is reported once."""
 
-    def __init__(self):
+    def __init__(self, name: str):
         self.pressed = False
-        if hasattr(signal, "SIGUSR2"):
-            signal.signal(signal.SIGUSR2, self._press)
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), self._press)
 
     def _press(self, *_):
         self.pressed = True
@@ -44,10 +44,16 @@ class Button:
 
 
 def _ads(args) -> dict | None:
-    button = Button()  # also without --ads, where the signal would otherwise end the program
+    # Also without --ads, where the signals would otherwise end the program.
+    corrected, skip = Button("SIGUSR2"), Button("SIGRTMIN")
     if args.ads is None:
         return None
-    options = {"source": args.ads, "volume_db": args.ads_volume, "corrected": button, "log": args.ads_log}
+    options = {"source": args.ads, "volume_db": args.ads_volume, "corrected": corrected, "log": args.ads_log}
+    options |= {"shuffle": args.shuffle, "skip": skip}
+    if getattr(args, "card", False) and args.ads != "mute" and "://" not in args.ads:
+        from .card import Card
+
+        options["card"] = Card()
     if getattr(args, "screen", False):
         from . import screen
 
@@ -84,8 +90,10 @@ def _engine_args(p: argparse.ArgumentParser) -> None:
     p.add_argument(
         "--ads",
         metavar="mute|SOURCE",
-        help='during commercial breaks: "mute", or a sound file or stream URL to play instead (SIGUSR2 corrects a mistake)',
+        help='during commercial breaks: "mute", or what to play instead: a song, a folder, a .m3u playlist '
+        "or a stream URL (SIGUSR2 corrects a mistake, SIGRTMIN skips a song)",
     )
+    p.add_argument("--shuffle", action="store_true", help="play the songs of --ads in random order")
     p.add_argument("--ads-log", metavar="FILE", help="add the detector's measurements (numbers, no sound) to FILE")
     p.add_argument(
         "--ads-volume", type=float, default=0.0, metavar="DB", help="louder (+) or quieter (-) than the game (default 0)"
@@ -231,6 +239,9 @@ def main(argv: list[str] | None = None) -> int:
         dest="screen",
         action="store_false",
         help="with --ads: go by the sound only, do not look for (or learn) the channel's logo on the screen",
+    )
+    k.add_argument(
+        "--no-card", dest="card", action="store_false", help="with songs for --ads: do not show their names on the screen"
     )
     k.add_argument("--ads-screen", action="store_true", help=argparse.SUPPRESS)  # now always so
     _engine_args(k)

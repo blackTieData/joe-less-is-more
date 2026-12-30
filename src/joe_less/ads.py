@@ -16,7 +16,6 @@ a break with silence or with another source (`Filler`), at the game's volume.
 from __future__ import annotations
 
 import os
-import queue
 import sys
 import threading
 import time
@@ -26,6 +25,7 @@ import av
 import numpy as np
 
 from .dfn import SR
+from .music import Filler, Song, _power_db
 
 TICK = 2400  # samples between looks (50 ms)
 TICKS_PER_S = SR // TICK
@@ -82,7 +82,8 @@ RESUME_ROWS = 1800 * TICKS_PER_S  # how much of it to go through
 ENTER_LAG = WINDOW // 5
 LEAVE_LAG = WINDOW
 
-FADE_S = 0.3  # crossfade between the game and what replaces it
+FADE_S = 0.3  # crossfade between the game and silence
+MUSIC_FADE_S = 1.5  # the same between the game and other sound
 LOOKAHEAD_S = 5.0  # enough to place both ends of a break where they really were
 
 
@@ -313,87 +314,6 @@ class Detector:
         return None
 
 
-def _power_db(power: float) -> float:
-    return 10 * np.log10(power + 1e-12)
-
-
-class Filler:
-    """Sound from a file or stream, decoded ahead of time by its own thread.
-
-    Files repeat. The source rests between breaks and carries on where it stopped. When it
-    fails or cannot keep up there is silence, never a wait, unless `wait` is set for work
-    that is not live.
-    """
-
-    AHEAD = 50  # pieces of 0.1 s kept ready
-    PIECE = SR // 10
-
-    def __init__(self, source: str, wait: bool = False):
-        if "://" not in source and not os.path.isfile(source):
-            raise SystemExit(f"no such file to play during commercials: {source}")
-        self._source = source
-        self._patience = 5.0 if wait else 0.0
-        self._starved = False
-        self._ready: queue.Queue = queue.Queue(self.AHEAD)
-        self._left = np.zeros((0, 2), dtype=np.float32)
-        self._heard = self._sum = 0.0
-        threading.Thread(target=self._run, daemon=True).start()
-
-    @property
-    def level_db(self) -> float:
-        """Average loudness of what has been decoded in the last half minute or so."""
-        return _power_db(self._sum / self._heard) if self._heard else 0.0
-
-    def _run(self) -> None:
-        told = None
-        while True:
-            try:
-                if not self._decode():
-                    raise ValueError("no sound in it")
-                told = None
-            except Exception as e:  # whatever is wrong with the source, the game goes on
-                if str(e) != told:
-                    told = str(e)
-                    print(f"cannot play {self._source} during commercials, will keep trying: {e}", file=sys.stderr)
-                time.sleep(5)
-
-    def _decode(self) -> bool:
-        got = False
-        with av.open(self._source, timeout=10) as src:
-            if not src.streams.audio:
-                return False
-            resampler = av.AudioResampler(format="fltp", layout="stereo", rate=SR, frame_size=self.PIECE)
-            for frame in src.decode(audio=0):
-                for piece in resampler.resample(frame):
-                    self._put(piece.to_ndarray().T)
-                    got = True
-            for piece in resampler.resample(None):
-                self._put(piece.to_ndarray().T)
-                got = True
-        return got
-
-    def _put(self, piece: np.ndarray) -> None:
-        keep = 1 - 0.1 / 30
-        power = float(np.mean(piece**2))
-        if power > 1e-8:  # pauses do not make a source quieter
-            self._sum, self._heard = self._sum * keep + power, self._heard * keep + 1
-        self._ready.put(piece)
-
-    def read(self, n: int) -> np.ndarray:
-        """The next `n` stereo samples."""
-        while len(self._left) < n:
-            try:
-                wait = self._patience and not self._starved
-                piece = self._ready.get(timeout=self._patience) if wait else self._ready.get_nowait()
-                self._starved = False
-            except queue.Empty:
-                self._starved = True
-                piece = np.zeros((n - len(self._left), 2), dtype=np.float32)
-            self._left = np.concatenate((self._left, piece))
-        out, self._left = self._left[:n], self._left[n:]
-        return out
-
-
 class AdBreaks:
     """Replaces the sound during commercial breaks.
 
@@ -402,6 +322,7 @@ class AdBreaks:
     and the change is made when the break is noticed. `screen` tells whether the game is on
     the screen, or None, given whether it sounds like the game; it is believed over the
     sound. `delay` is how many samples the sound to change trails the sound listened to.
+    `skip` tells when to go on with the next song; `card` is given the song to show.
     """
 
     def __init__(
@@ -415,12 +336,19 @@ class AdBreaks:
         screen: Callable[[bool], bool | None] | None = None,
         lookahead_s: float = 0.0,
         delay: int = 0,
+        shuffle: bool = False,
+        skip: Callable[[], bool] = lambda: False,
+        card: Callable[[Song | None], None] | None = None,
     ):
         names = [n.upper() for n in channel_names or ()]
         self._pair = (names.index("FL"), names.index("FR")) if {"FL", "FR"} <= set(names) else (0, 1)
         self._ears = [i for i in range(channels) if not names or names[i] != "LFE"]
         self._detector = Detector(log)
-        self._filler = None if source == "mute" else Filler(source, wait=lookahead_s > 0)
+        self._filler = None if source == "mute" else Filler(source, lookahead_s > 0, shuffle)
+        self._fade_s = MUSIC_FADE_S if self._filler else FADE_S
+        self._skip = skip
+        self._card = card or (lambda song: None)
+        self._carded: Song | None = None
         self._volume_db = volume_db
         self._corrected = corrected
         self._screen = screen or (lambda sounds_like_game: None)
@@ -440,6 +368,8 @@ class AdBreaks:
         breaks replaced. Without lookahead the result has the shape of `sound`."""
         before = self._detector.in_break
         changes = self._detector.push(np.asarray(heard)[:, self._ears].mean(axis=1, dtype=np.float32))
+        if self._skip() and self._filler:
+            self._filler.skip()
         # A break that was called by the screen does not mean that it sounds like one.
         by_sound = not self._detector.in_break or self._break_on_screen
         game = self._screen(by_sound and self._detector.crowd > 0.5)
@@ -490,6 +420,12 @@ class AdBreaks:
             start, self._replacing = cut, state
         parts.append(self._mix(sound[start:]))
         self._given += len(sound)
+        song = self._filler.song if self._filler and self._replacing else None
+        if song is not self._carded:
+            if song and song.title:
+                print(f"playing {song}", file=sys.stderr)
+            self._carded = song
+            self._card(song)
         parts = [p for p in parts if len(p)]
         return np.concatenate(parts) if len(parts) > 1 else parts[0] if parts else sound
 
@@ -503,7 +439,7 @@ class AdBreaks:
                 self._sum = self._sum * keep + float(np.mean((sound / scale) ** 2)) * (1 - keep)
                 self._heard = self._heard * keep + 1 - keep
             return sound
-        step = np.arange(1, n + 1) / (FADE_S * SR)
+        step = np.arange(1, n + 1) / (self._fade_s * SR)
         game = np.clip(self._game - step if self._replacing else self._game + step, 0, 1)
         if n:
             self._game = float(game[-1])
@@ -515,10 +451,11 @@ class AdBreaks:
         return np.clip(out, -scale, scale - 1).astype(np.int32)
 
     def _replacement(self, n: int, channels: int) -> np.ndarray:
+        stereo = self._filler.read(n)
         gain_db = self._volume_db
         if self._heard and self._filler.level_db:
             gain_db += min(_power_db(self._sum / self._heard) - self._filler.level_db, 12.0)
-        stereo = self._filler.read(n) * 10 ** (gain_db / 20)
+        stereo = stereo * 10 ** (gain_db / 20)
         if channels == 1:
             return stereo.mean(axis=1, keepdims=True)
         out = np.zeros((n, channels))

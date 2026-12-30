@@ -72,13 +72,24 @@ Add `--ads` to `stream`, `live` or `desktop`:
 
 ```sh
 joe-less desktop --ads mute                            # silence
+joe-less desktop --ads ~/Music/Commercials --shuffle   # the songs in a folder
 joe-less desktop --ads ~/Music/mix.mp3                 # a file; repeats
 joe-less live --input "USB" --output "USB" --ads https://example.com/radio.mp3
 ```
 
 The other sound plays at the game's volume; `--ads-volume -6` makes it 6 dB quieter. It
 rests between breaks and carries on where it stopped. A stream needs a direct address,
-not a web page or a `.pls` / `.m3u` list. If it fails, the break is silent.
+not a web page. If it fails, the break is silent.
+
+**Songs.** `--ads` takes a folder (with the folders in it) or an `.m3u` playlist, and plays it
+in order, or with `--shuffle` in random order, each song once per round. Songs added to the
+folder join in the next round. All songs play equally loud. `pkill -RTMIN -x joe-less` skips one.
+
+With `desktop` on Linux (X11), a card low on the screen shows the song and the next one while
+the music plays. The names come from the songs' tags, or else from the file names (`Artist -
+Title.mp3`). It needs `sudo apt install python3-gi-cairo gir1.2-gtk-3.0`, which most desktops
+have already; `--no-card` turns it off. The card stays out of the corners, where the channel's
+logo is.
 
 **How a break is noticed.** The crowd is always there during a game, under the announcer
 and the arena's music. Commercials do not have it. The program learns how this game's
