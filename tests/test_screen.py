@@ -1,5 +1,6 @@
 import time
 
+import av
 import numpy as np
 import pytest
 
@@ -214,6 +215,11 @@ def boards(pictures):
     return scoreboard.find([scoreboard.shrink(p) for p in pictures])
 
 
+def of(board, small):
+    top, left, h, w = board.area
+    return small[top : top + h, left : left + w]
+
+
 @pytest.mark.parametrize("top, left", [(60, 60), (60, 1360), (940, 700)])
 def test_finds_the_scoreboard_wherever_it_is(top, left):
     pictures = [with_score(scene(i), i, top, left) if i % 4 else scene(i) for i in range(40)]  # replays now and then
@@ -221,12 +227,12 @@ def test_finds_the_scoreboard_wherever_it_is(top, left):
     assert abs(found["top"] * 2 - top) < 12 and abs(found["left"] * 2 - left) < 12
     board = scoreboard.Board(**found)
     for i in range(100, 120):
-        board.look(scoreboard.shrink(with_score(scene(i), i, top, left)), True)
+        board.look(of(board, scoreboard.shrink(with_score(scene(i), i, top, left))), True)
         assert board.score > 0.8
-        board.look(scoreboard.shrink(scene(i)), True)
+        board.look(of(board, scoreboard.shrink(scene(i))), True)
         assert board.score < 0.5
     for level in (0, 128, 255):
-        board.look(np.full((540, 960), level, np.uint8), True)
+        board.look(of(board, np.full((540, 960), level, np.uint8)), True)
         assert board.score < 0.5
 
 
@@ -236,8 +242,8 @@ def test_there_is_no_scoreboard_in_a_plain_game_or_a_ticker_across_the_screen():
 
 
 def test_a_scoreboard_counts_after_it_was_gone_in_a_break():
-    small = scoreboard.shrink
     board = scoreboard.Board(**boards(with_score(scene(i), i) for i in range(40))[0])
+    small = lambda picture: of(board, scoreboard.shrink(picture))  # noqa: E731
     shown = lambda i: small(with_score(scene(i), i))  # noqa: E731
     board.look(shown(50), True), board.look(shown(51), True)
     assert board.visible is None  # could be a ticker
@@ -336,3 +342,18 @@ def test_ice_up_to_the_top_counts_in_the_color_of_this_game():
         for _ in range(4):
             ice.look(np.full((54, 96, 3), color), False)
         assert ice.visible is there, color
+
+
+@pytest.mark.parametrize("height, width", [(2160, 3840), (1080, 1920), (768, 1366)])
+def test_parts_of_a_screen_are_those_of_the_whole(height, width):
+    rgb = np.random.default_rng(0).integers(0, 255, (27, 48, 3), dtype=np.uint8)
+    rgb = np.kron(rgb, np.ones((height // 27 + 1, width // 48 + 1, 1), np.uint8))[:height, :width]
+    frame = av.VideoFrame.from_ndarray(np.ascontiguousarray(rgb), format="rgb24").reformat(format="bgr0")
+    picture = screen.Picture(frame)
+    whole = frame.reformat(picture.width, 1080, "gray", interpolation="AREA").to_ndarray().astype(np.float32)
+    close = lambda a, b: a.shape == b.shape and np.mean(np.abs(a.astype(float) - b) < 6) > 0.9  # noqa: E731
+    assert close(picture.corners(), screen.corners(whole))
+    assert close(picture.part(100, 200, 300, 400), whole[100:400, 200:600])
+    assert close(picture.part(100, 200, 300, 400, half=True), scoreboard.shrink(whole)[50:200, 100:300])
+    tiny = frame.reformat(96, 54, "rgb24", interpolation="AREA").to_ndarray()
+    assert picture.tiny().shape == tiny.shape and np.mean(np.abs(picture.tiny() - tiny) < 25) > 0.9

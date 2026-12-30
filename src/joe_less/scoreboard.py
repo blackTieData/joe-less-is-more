@@ -90,17 +90,18 @@ class Board:
     """One display that was found; `visible` is True, or None as long as it says nothing."""
 
     def __init__(self, usual: np.ndarray, steady: np.ndarray, top: int, left: int):
-        self._usual, self._steady, self._top, self._left = usual, steady, top, left
+        self._usual, self._steady = usual, steady
+        self.area = top, left, *usual.shape  # lines and columns
         self._last: deque[bool] = deque(maxlen=2)
         self._gone = 0
         self.trusted = False
         self.seen = False  # in the latest picture
         self.score = 0.0
 
-    def look(self, picture: np.ndarray, sounds_like_game: bool) -> None:
-        h, w = self._usual.shape
-        part = picture[self._top : self._top + h, self._left : self._left + w]
-        same = np.abs(part.astype(np.float32) - self._usual) <= 2 * SAME if part.shape == (h, w) else np.zeros((h, w))
+    def look(self, part: np.ndarray, sounds_like_game: bool) -> None:
+        """Look at its `area` of a picture."""
+        fits = part.shape == self._usual.shape
+        same = np.abs(part.astype(np.float32) - self._usual) <= 2 * SAME if fits else np.zeros(self._usual.shape)
         # Dark and light parts count the same: a black or a white picture is not a display.
         light = self._usual > (self._usual[self._steady].max() + self._usual[self._steady].min()) / 2
         self.score = min(float(same[self._steady & side].mean()) for side in (light, ~light) if (self._steady & side).any())

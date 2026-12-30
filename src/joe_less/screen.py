@@ -148,6 +148,47 @@ def match(logo: np.ndarray, picture: np.ndarray) -> float:
     return abs(float((seen * logo).sum() / np.sqrt((seen**2).sum() * (logo**2).sum() + 1e-6)))
 
 
+class Picture:
+    """The whole screen at one moment, from a frame or a gray picture of SCALE lines.
+
+    Converting a large screen is far more work than looking at it, so only those parts are
+    converted that are asked for."""
+
+    def __init__(self, source: av.VideoFrame | np.ndarray):
+        self._gray = source if isinstance(source, np.ndarray) else None
+        if self._gray is None:
+            frame = source if source.format.name in ("bgr0", "bgra") else source.reformat(format="bgra")
+            plane = frame.planes[0]
+            lines = np.frombuffer(plane, np.uint8).reshape(-1, plane.line_size)[: frame.height]
+            self._pixels = lines[:, : 4 * frame.width].reshape(frame.height, frame.width, 4)
+        height, width = (self._pixels if self._gray is None else self._gray).shape[:2]
+        self._zoom = height / SCALE
+        self.width = round(width / self._zoom)
+
+    def part(self, top: int, left: int, height: int, width: int, half: bool = False) -> np.ndarray:
+        """A part of it in gray; sizes are in lines of a SCALE-line screen. `half`: half as large."""
+        if self._gray is not None:
+            part = self._gray[top : top + height, left : left + width]
+            return scoreboard.shrink(part) if half else part
+        y0, y1, x0, x1 = (round(v * self._zoom) for v in (top, top + height, left, left + width))
+        part = av.VideoFrame.from_ndarray(np.ascontiguousarray(self._pixels[y0:y1, x0:x1]), format="bgra")
+        size = (width // 2, height // 2) if half else (width, height)
+        return part.reformat(*size, "gray", interpolation="AREA").to_ndarray()
+
+    def corners(self) -> np.ndarray:
+        """As `corners` of the picture."""
+        h, w = CORNER
+        return np.stack([self.part(y, x, h, w) for y in (0, SCALE - h) for x in (0, self.width - w)]).astype(np.uint8)
+
+    def tiny(self) -> np.ndarray:
+        """For `scoreboard.Ice`: small and in color, from 16 pixels for each of its own."""
+        if self._gray is not None:
+            return scoreboard.tiny(self._gray)
+        h, w = scoreboard.TINY
+        rows, columns = (((np.arange(4 * n) + 0.5) * size / (4 * n)).astype(int) for n, size in zip((h, w), self._pixels.shape))
+        return self._pixels[np.ix_(rows, columns)][:, :, 2::-1].reshape(h, 4, w, 4, 3).mean((1, 3))
+
+
 class Grabber:
     """Takes pictures of (a part of) the X11 screen."""
 
@@ -155,7 +196,6 @@ class Grabber:
         os.environ.setdefault("DISPLAY", ":0")  # when started over ssh
         os.environ.setdefault("XAUTHORITY", os.path.expanduser("~/.Xauthority"))
         self._rate = f"{1000 / every_s:.0f}/1000"
-        self.tiny: np.ndarray | None = None  # the latest picture, small and in color
         with self._open() as screen:
             self.width, self.height = screen.streams.video[0].width, screen.streams.video[0].height
 
@@ -172,8 +212,13 @@ class Grabber:
         w, h = min(w, self.width - x), min(h, self.height - y)
         with self._open(f"+{x},{y}", video_size=f"{w}x{h}") as part:
             for frame in part.decode(video=0):
-                self.tiny = frame.reformat(*scoreboard.TINY[::-1], "rgb24", interpolation="AREA").to_ndarray()
                 yield frame.reformat(width, height, "gray", interpolation="AREA").to_ndarray().astype(np.float32)
+
+    def looks(self) -> Iterable[Picture]:
+        """The whole screen, once per interval."""
+        with self._open("+0,0", video_size=f"{self.width}x{self.height}") as whole:
+            for frame in whole.decode(video=0):
+                yield Picture(frame)
 
 
 class Screen:
@@ -255,28 +300,28 @@ class Screen:
         in_corners: deque[np.ndarray] = deque(maxlen=enough)
         small: deque[np.ndarray] = deque(maxlen=enough)
         wait, told = enough, False
-        grabber = Grabber() if self._pictures is None else None
-        for picture in self._pictures or grabber.pictures():
-            if self._logos:
-                self.look(self._best(picture))
+        part = self._part() if self._logos else None
+        for picture in Grabber().looks() if self._pictures is None else map(Picture, self._pictures):
+            if part:
+                self.look(self._best(picture.part(*part).astype(np.float32), *part[:2]))
                 if self._answer:
                     print("channel logo recognized, going by the screen", file=sys.stderr)
                     return
-            small_picture = scoreboard.shrink(picture)
-            self._look_for_game(small_picture, grabber.tiny if grabber else scoreboard.tiny(picture))
+            self._look_for_game(picture)
             # Commercials have no logo, or one of their own.
             if not self._sounds_like_game or time.monotonic() - self._board_seen < SEARCH_S:
                 continue
             if not told:
                 print("no known channel logo yet: learning it, going by the sound meanwhile", file=sys.stderr)
                 told = True
-            in_corners.append(corners(picture))
-            small.append(small_picture)
             wait -= 1
+            if wait < in_corners.maxlen:
+                in_corners.append(picture.corners())
+                small.append(picture.part(0, 0, SCALE, picture.width, half=True))
             if wait > 0:
                 continue
             try:
-                known = _apart(find, list(in_corners), picture.shape[1])
+                known = _apart(find, list(in_corners), picture.width)
             except ValueError:
                 # Not the channel whose logo was seen before, so that one is not missing.
                 self._seen = float("-inf")
@@ -296,15 +341,15 @@ class Screen:
             return
         raise OSError("no more pictures")
 
-    def _look_for_game(self, picture: np.ndarray, tiny: np.ndarray) -> None:
+    def _look_for_game(self, picture: Picture) -> None:
         now = time.monotonic()
         trusted = self._ice.trusted
-        self._ice.look(tiny, self._sounds_like_game)
+        self._ice.look(picture.tiny(), self._sounds_like_game)
         if self._ice.trusted and not trusted:
             print("this looks like hockey: seeing the ice means that the game is on", file=sys.stderr)
         for board in self._boards:
             trusted = board.trusted
-            board.look(picture, self._sounds_like_game)
+            board.look(picture.part(*(2 * n for n in board.area), half=True), self._sounds_like_game)
             if board.seen:
                 self._board_seen = now
             if board.trusted and not trusted:
