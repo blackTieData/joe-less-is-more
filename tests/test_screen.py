@@ -60,55 +60,122 @@ def test_a_score_display_that_goes_away_during_replays_is_not_the_logo():
         screen.learn(with_logo(scene(i), 960, 60) if i % 4 else scene(i) for i in range(20))
 
 
-def watch(tmp_path, pictures):
-    np.savez(tmp_path / "a.npz", **screen.learn(with_logo(scene(i)) for i in range(20)))
-    np.savez(tmp_path / "b.npz", **screen.learn(with_logo(scene(i), 40, 1750) for i in range(20)))
-    seen = screen.Screen(sorted(tmp_path.glob("*.npz")), pictures=[])
-    top, left, height, width = seen._part()
-    for picture in pictures:
-        part = screen.contrast(picture[top : top + height, left : left + width])
-        seen.look(max(
-            screen.match(logo, part[t - top : t - top + logo.shape[0], x - left : x - left + logo.shape[1]])
-            for logo, t, x, _ in seen._logos
-        ))  # fmt: skip
-        yield seen.game()
+def with_real_ticker(picture, i):
+    """Like ESPN's: a solid bar in which only the other games' names change."""
+    picture = picture.copy()
+    picture[973:] = 18
+    letters = lambda seed, w: np.kron(np.random.default_rng(seed).integers(0, 2, (3, w // 8)), np.ones((8, 8))) * 220  # noqa: E731
+    picture[985:1009, 100:228] = letters(1, 128)  # its logo
+    picture[990:1014, 266:362] = letters(2, 96)  # "WEEK 17"
+    picture[985:1009, 386:642] = letters(100 + i // 6, 256)  # another game
+    picture[985:1009, 1340:1580] = letters(3, 240)
+    return picture
 
 
-def test_knows_several_channels_and_needs_two_looks(tmp_path):
-    other = lambda i: with_logo(scene(i), 40, 1750)  # noqa: E731
+def test_the_logo_in_a_ticker_is_not_the_channels():
+    with pytest.raises(ValueError):
+        screen.learn(with_real_ticker(scene(i), i) for i in range(30))
+    known = screen.learn(with_real_ticker(with_logo(scene(i)), i) for i in range(30))
+    assert known["top"] < 100
+    assert max(score(known, with_real_ticker(scene(i), i)) for i in range(50, 70)) < screen.MATCH
+
+
+def test_a_solid_score_display_is_not_the_logo():
+    def shown(i):
+        picture = scene(i)
+        picture[960:1040, 60:300] = 20
+        return with_logo(picture, 985, 120)
+
+    with pytest.raises(ValueError):
+        screen.learn(shown(i) for i in range(30))
+
+
+@pytest.fixture
+def logos(tmp_path, monkeypatch):
+    monkeypatch.setattr(screen, "LOGOS", tmp_path / "logos")
+    monkeypatch.setattr(screen, "LEARN_S", 20)
+    return tmp_path / "logos"
+
+
+def answers(files, pictures, sounds=True):
+    """What a `Screen` says after each picture."""
+    known = screen.Screen(files, pictures=[])
+    time.sleep(0.05)  # its own thread has nothing to do
+    known.game(sounds)
+    said = []
+
+    def shown():
+        for picture in pictures:
+            yield picture(known) if callable(picture) else picture
+            said.append(known.game(known._sounds_like_game))
+
+    known._pictures = shown()
+    known._watch()
+    return said, known
+
+
+other = lambda i: with_logo(scene(i), 40, 1750)  # noqa: E731
+
+
+def test_knows_several_channels_and_needs_two_looks(logos):
+    a = screen.save("a", screen.learn(with_logo(scene(i)) for i in range(20)))
+    b = screen.save("b", screen.learn(other(i) for i in range(20)))
     pictures = [scene(1), scene(2), other(3), other(4), scene(5), other(6), scene(7), scene(8), with_logo(scene(9))]
     # Without ever having seen a logo it cannot tell.
-    assert list(watch(tmp_path, pictures)) == [None, None, False, True, True, True, True, False, False]
+    assert answers([a, b], pictures, sounds=False)[0] == [None, None, False, True, True, True, True, False, False]
 
 
-def test_an_unclear_look_changes_nothing(tmp_path):
-    np.savez(tmp_path / "a.npz", **screen.learn(with_logo(scene(i)) for i in range(20)))
-    known = screen.Screen([tmp_path / "a.npz"], pictures=[])
-    answers = []
+def test_an_unclear_look_changes_nothing(logos):
+    known = screen.Screen([], pictures=[])
+    said = []
     for score in (0.9, 0.9, 0.3, 0.1, 0.3, 0.1, 0.1, 0.9, 0.9):
         known.look(score)
-        answers.append(known.game())
-    assert answers == [None, True, True, True, True, True, False, False, True]
+        said.append(known.game())
+    assert said == [None, True, True, True, True, True, False, False, True]
 
 
-def test_watches_in_the_background(tmp_path):
-    np.savez(tmp_path / "a.npz", **screen.learn(with_logo(scene(i)) for i in range(20)))
-    known = screen.Screen([tmp_path / "a.npz"], pictures=[with_logo(scene(i))[31:93, 40:170] for i in range(3)])
-    top, left, height, width = known._part()
-    known = screen.Screen(
-        [tmp_path / "a.npz"],
-        pictures=[with_logo(scene(i))[top : top + height, left : left + width] for i in range(3)],
-    )
-    for _ in range(100):
-        if known.game():
-            break
-        time.sleep(0.02)
-    assert known.game() is True
+def test_learns_an_unknown_channel_by_itself_during_the_game_only(logos):
+    def commercial(i):
+        return lambda known: (known.game(False), other(i))[1]  # with a logo of its own
+
+    def game(i):
+        return lambda known: (known.game(True), with_logo(scene(i)))[1]
+
+    pictures = [commercial(i) for i in range(15)] + [game(i) for i in range(25)] + [scene(i) for i in range(50, 53)]
+    said, known = answers([], pictures)
+    assert said[:34] == [None] * 34  # goes by the sound meanwhile
+    assert said[36:41] == [True] * 5 and said[-1] is False
+    (file,) = logos.glob("*.npz")
+    with np.load(file) as saved:
+        assert saved["left"] < 100
+
+    # The next time it is recognized, and nothing is learned.
+    said, _ = answers([file], [with_logo(scene(i)) for i in range(60, 90)])
+    assert said[1:] == [True] * 29 and len(list(logos.glob("*.npz"))) == 1
+
+
+def test_keeps_trying_when_there_is_no_logo(logos):
+    said, _ = answers([], [scene(i) for i in range(20)] + [with_logo(scene(i)) for i in range(20, 60)])
+    assert said[19] is None and said[-1] is True
+
+
+def test_learns_another_channel_after_a_change(logos, monkeypatch):
+    monkeypatch.setattr(screen, "SEARCH_S", 0.3)
+    a = screen.save("a", screen.learn(with_logo(scene(i)) for i in range(20)))
+
+    def later(i):
+        time.sleep(0.03)
+        return other(i)
+
+    pictures = [with_logo(scene(i)) for i in range(5)] + [lambda known, i=i: later(i) for i in range(5, 60)]
+    said, _ = answers([a], pictures)
+    assert said[4] is True and False in said and said[-1] is True
+    assert len(list(logos.glob("*.npz"))) == 2
 
 
 def test_the_screen_is_believed_over_the_sound_until_corrected():
     says, pressed = [None], [False]
-    breaks = ads.AdBreaks(2, screen=lambda: says[0], corrected=lambda: pressed.pop() if pressed else False)
+    breaks = ads.AdBreaks(2, screen=lambda sounds_like_game: says[0], corrected=lambda: pressed.pop() if pressed else False)
     x = np.random.default_rng(1).standard_normal((SR // 10, 2)).astype(np.float32) * 0.05
 
     def heard(seconds=1.0):

@@ -97,18 +97,19 @@ crowd sounds and calls a break when it has been missing for 1.5 to 8 seconds.
 - Once a break has seemed to be over when it was not, the crowd has to be back for 8 s, not 2.
 - With `--ads-log`, a restart within 10 minutes remembers what this game's crowd sounds like.
 
-With `desktop` on Linux (X11), the screen is a much better guide than the sound. Channels lay a
-faint logo over a corner of their own broadcast, but not over commercials. Learn it once per
-channel, while a game is on full screen (90 s), then use it:
+With `desktop` on Linux (X11), the screen is a much better guide than the sound, so it is used
+too. Channels lay a faint logo over a corner of their own broadcast, but not over commercials.
 
-```sh
-joe-less learn-logo espn
-joe-less desktop --ads mute --ads-screen
-```
-
-It looks once a second and changes its mind after two looks. Until it has seen a known logo it goes by
-the sound. Score displays are not used: they go away during replays, and tickers show other games.
-Learned logos are in `~/.config/joe-less/logos`. So far this was tried on one ESPN game.
+- Nothing to set up: if no logo it knows is on the screen, it learns this channel's in the
+  background, from about 90 seconds of game on full screen. Until then it goes by the sound.
+- It looks once a second and changes its mind after two looks. The next time it knows the channel.
+- After a change to a channel it does not know, the sound can stay off for about 5 minutes until
+  it has learned the new logo. The correction button below brings it back at once.
+- Score displays are not used: they go away during replays, and tickers show other games.
+  Anything on a solid background is not taken for a logo, so a channel with such a logo is
+  left to the sound.
+- Learned logos are in `~/.config/joe-less/logos`. If a wrong one was learned, delete its file.
+- `--no-screen` turns this off; `joe-less learn-logo NAME` learns a logo right now.
 
 **When it is wrong**, press the correction button: `pkill -USR2 -x joe-less`. It
 switches between break and game at once and keeps it that way until the sound clearly
@@ -253,7 +254,7 @@ The mock breaks are only about 90 seconds apart, which makes the late return loo
 it is with real ones.
 
 On a real bowl game on ESPN, played in a browser on the mini PC, the sound alone was not good
-enough: it muted late and let noisy commercials back in. With `--ads-screen`, the first full break
+enough: it muted late and let noisy commercials back in. With the logo on the screen, the first full break
 (2 min 45 s) was muted from its first seconds to its end, and nothing was muted during play. In 140
 pictures of that broadcast the logo scored 0.59 or more during the game and 0.18 or less in
 commercials; the check takes about 0.2% of a processor core. One game on one channel is not much of a test.

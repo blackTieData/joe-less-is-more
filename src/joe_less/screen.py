@@ -2,17 +2,21 @@
 
 Channels lay a faint logo over a corner of their own broadcast, not over commercials.
 Score displays are no good for this: they are gone during replays, and a ticker shows those of
-other games all through the breaks. `learn` finds the logo in pictures taken during a
-game; `Screen` then looks once a second whether it is there. Needs Linux with X11.
+other games all through the breaks. `Screen` looks once a second whether a known logo is
+there. When none is, it learns the one of this channel while the game goes on by the sound.
+Needs Linux with X11.
 """
 
 from __future__ import annotations
 
+import multiprocessing
 import os
+import signal
 import sys
 import threading
 import time
 from collections import deque
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from typing import Iterable
 
@@ -26,6 +30,7 @@ STRONG = 40.0  # contrast above this counts no more: it is the picture, not the 
 LOGO = (70, 220)  # largest logo
 MARGIN = 6
 ALWAYS = 0.9  # share of the pictures of a game that show the logo
+ALIVE = 6.0  # how much the picture around a logo changes; tickers and score displays are solid
 
 MATCH = 0.35  # the game is nearly always above 0.5
 NO_MATCH = 0.25  # commercials stay below 0.2; in between, the picture behind the logo is in the way
@@ -34,7 +39,8 @@ CHECK_S = 1.0
 LEARN_S = 90
 LOGOS = Path("~/.config/joe-less/logos").expanduser()  # one file per channel
 STALE_S = 5.0  # an answer older than this is none
-LOST_S = 1800.0  # logo not seen for this long: another channel, or not full screen
+SEARCH_S = 240.0  # logo not seen for longer than a commercial break: perhaps another channel
+LOST_S = 1800.0  # not seen for longer than halftime: it cannot tell
 
 
 def contrast(picture: np.ndarray) -> np.ndarray:
@@ -46,34 +52,61 @@ def contrast(picture: np.ndarray) -> np.ndarray:
     return np.clip(picture - mean, -STRONG, STRONG)
 
 
+def corners(picture: np.ndarray) -> np.ndarray:
+    """The four corners of a picture: top left, top right, bottom left, bottom right."""
+    h, w = CORNER
+    rows = picture[:h], picture[-h:]
+    return np.stack([part for row in rows for part in (row[:, :w], row[:, -w:])]).astype(np.uint8)
+
+
 def learn(pictures: Iterable[np.ndarray]) -> dict:
     """Find the logo in gray pictures (SCALE lines high) taken over a minute or more of game."""
-    height, width = CORNER
-    corners: dict[tuple[bool, bool], list] = {(low, right): [] for low in (False, True) for right in (False, True)}
-    full = 0
+    seen, width = [], 0
     for picture in pictures:
-        full = picture.shape[1]
-        for (low, right), seen in corners.items():
-            part = picture[-height:] if low else picture[:height]
-            seen.append(contrast(part[:, -width:] if right else part[:, :width]))
-    if len(corners[False, False]) < 10:
+        seen.append(corners(picture))
+        width = picture.shape[1]
+    return find(seen, width)
+
+
+def find(seen: list[np.ndarray], width: int) -> dict:
+    """Find the logo in the `corners` of pictures that are `width` wide."""
+    if len(seen) < 10:
         raise ValueError("too few pictures")
-    found = [
-        (*logo, low, right) for (low, right), seen in corners.items() if (logo := _steadiest(np.stack(seen))) is not None
-    ]
+    found = []
+    for corner in range(4):
+        logo = _steadiest(np.stack([c[corner] for c in seen]).astype(np.float32))
+        if logo is not None:
+            found.append((*logo, corner))
     if not found:
         raise ValueError("no channel logo found in the corners of the screen")
-    _, logo, top, left, low, right = max(found, key=lambda f: f[0])
+    _, logo, top, left, corner = max(found, key=lambda f: f[0])
     return {
         "logo": logo,
-        "top": top + (SCALE - height if low else 0),
-        "left": left + (full - width if right else 0),
-        "width": full,
+        "top": top + (SCALE - CORNER[0] if corner >= 2 else 0),
+        "left": left + (width - CORNER[1] if corner % 2 else 0),
+        "width": width,
     }
 
 
-def _steadiest(stack: np.ndarray) -> tuple[float, np.ndarray, int, int] | None:
+def save(name: str, known: dict) -> Path:
+    LOGOS.mkdir(parents=True, exist_ok=True)
+    np.savez(LOGOS / f"{name}.npz", **known)
+    return LOGOS / f"{name}.npz"
+
+
+def _leave_ctrl_c_alone() -> None:
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+
+
+def _find_apart(seen: list[np.ndarray], width: int) -> dict:
+    """`find` in a process of its own: it takes a second or so, in which the sound must go on."""
+    with ProcessPoolExecutor(1, multiprocessing.get_context("spawn"), _leave_ctrl_c_alone) as apart:
+        return apart.submit(find, seen, width).result()
+
+
+def _steadiest(raw: np.ndarray) -> tuple[float, np.ndarray, int, int] | None:
     """The logo in pictures of one corner: (share of pictures with it, itself, top, left)."""
+    stack = np.stack([contrast(picture) for picture in raw])
     usual = np.median(stack, axis=0)
     # A logo has the same contrast nearly always; the picture behind it changes.
     steady = (np.abs(usual) > 8) & (np.median(np.abs(stack - usual), axis=0) < np.abs(usual) / 2)
@@ -93,6 +126,10 @@ def _steadiest(stack: np.ndarray) -> tuple[float, np.ndarray, int, int] | None:
     top, left = max(top - MARGIN, 0), max(left - MARGIN, 0)
     area = (slice(top, bottom + MARGIN), slice(left, right + MARGIN))
     logo = usual[area]
+    # The game goes on behind and around it. Not so in a ticker, which has a logo of its own.
+    around = raw[(slice(None), *area)]
+    if np.median(np.abs(around - np.median(around, axis=0)), axis=0)[~steady[area]].mean() < ALIVE:
+        return None
     # It has to be there all the time: a score display goes away during replays.
     there = float(np.mean([match(logo, c[area]) >= MATCH for c in stack]))
     return (there, logo, int(top), int(left)) if there >= ALWAYS else None
@@ -134,49 +171,104 @@ class Grabber:
 
 
 class Screen:
-    """Watches for known logos in the background. `game()` is True, False or None (cannot tell)."""
+    """Watches for channel logos in the background. `game()` is True, False or None (cannot tell).
+
+    `files` are the logos known so far. As long as none of them is seen, it looks for a new one.
+    """
 
     def __init__(self, files: Iterable[str | os.PathLike], pictures: Iterable[np.ndarray] | None = None):
-        self._logos = []
+        self._logos: list[tuple] = []
         for file in files:
             with np.load(file) as known:
-                self._logos.append((known["logo"], int(known["top"]), int(known["left"]), int(known["width"])))
-        if not self._logos:
-            raise ValueError("no channel logo learned yet")
+                self._add(known)
         self._last: deque[bool | None] = deque(maxlen=SURE)
         self._answer: bool | None = None
         self._looked = self._seen = float("-inf")
+        self._sounds_like_game = False
         self.score = 0.0
-        self._pictures = pictures
+        self._pictures = None if pictures is None else iter(pictures)  # instead of the screen's
         threading.Thread(target=self._watch, daemon=True).start()
+
+    def _add(self, known) -> None:
+        self._logos.append((known["logo"], int(known["top"]), int(known["left"]), int(known["width"])))
 
     def _part(self) -> tuple[int, int, int, int]:
         """The part of the screen with all logos, and some more around it to measure contrast."""
         top = max(min(t for _, t, _, _ in self._logos) - AROUND, 0)
         left = max(min(x for _, _, x, _ in self._logos) - AROUND, 0)
         bottom = min(max(t + len(logo) for logo, t, _, _ in self._logos) + AROUND, SCALE)
-        right = min(max(x + logo.shape[1] + AROUND for logo, _, x, _ in self._logos), self._logos[0][3])
+        right = max(min(x + logo.shape[1] + AROUND, width) for logo, _, x, width in self._logos)
         return top, left, bottom - top, right - left
 
+    def _best(self, picture: np.ndarray, top: int = 0, left: int = 0) -> float:
+        """How well the best of the logos matches a picture that starts at this line and column."""
+        best = 0.0
+        for logo, y, x, _ in self._logos:
+            y, x = y - top, x - left
+            y0, x0 = max(y - AROUND, 0), max(x - AROUND, 0)
+            around = contrast(picture[y0 : y + logo.shape[0] + AROUND, x0 : x + logo.shape[1] + AROUND])
+            seen = around[y - y0 :, x - x0 :][: logo.shape[0], : logo.shape[1]]
+            if seen.shape == logo.shape:
+                best = max(best, match(logo, seen))
+        return best
+
     def _watch(self) -> None:
-        part = self._part()
         told = None
         while True:
             try:
-                for picture in self._pictures or Grabber().pictures(*part):
-                    seen = contrast(picture)
-                    scores = []
-                    for logo, top, left, _ in self._logos:
-                        y, x = top - part[0], left - part[1]
-                        scores.append(match(logo, seen[y : y + logo.shape[0], x : x + logo.shape[1]]))
-                    self.look(max(scores))
+                if time.monotonic() - self._seen > SEARCH_S:
+                    self._search()
+                else:
+                    self._follow()
+                continue
             except Exception as e:  # whatever is wrong with the screen, the sound goes on
+                if self._pictures is not None:
+                    return
                 if str(e) != told:
                     told = str(e)
                     print(f"cannot look at the screen, going by the sound: {e}", file=sys.stderr)
-            if self._pictures is not None:
+            time.sleep(10)
+
+    def _follow(self) -> None:
+        """Look at the known logos' part of the screen, until none has been there for long."""
+        part = self._part()
+        top, left = part[:2] if self._pictures is None else (0, 0)
+        for picture in self._pictures or Grabber().pictures(*part):
+            self.look(self._best(picture, top, left))
+            if time.monotonic() - self._seen > SEARCH_S:
                 return
-            time.sleep(5)
+        raise OSError("no more pictures")
+
+    def _search(self) -> None:
+        """Look at all corners until a known logo shows up or a new one is learned."""
+        corners_seen: list[np.ndarray] = []
+        told = False
+        for picture in self._pictures or Grabber().pictures():
+            if self._logos:
+                self.look(self._best(picture))
+                if self._answer:
+                    print("channel logo recognized, going by the screen", file=sys.stderr)
+                    return
+            # Commercials have no logo, or one of their own.
+            if not self._sounds_like_game:
+                continue
+            if not corners_seen and not told:
+                print("no known channel logo yet: learning it, going by the sound meanwhile", file=sys.stderr)
+                told = True
+            corners_seen.append(corners(picture))
+            if len(corners_seen) < LEARN_S / CHECK_S:
+                continue
+            try:
+                known = _find_apart(corners_seen, picture.shape[1])
+            except ValueError:
+                corners_seen = corners_seen[len(corners_seen) // 2 :]
+                continue
+            file = save(time.strftime("logo-%Y%m%d-%H%M%S"), known)
+            self._add(known)
+            self._seen = time.monotonic()
+            print(f"channel logo learned, going by the screen ({file})", file=sys.stderr)
+            return
+        raise OSError("no more pictures")
 
     def look(self, score: float) -> None:
         now = time.monotonic()
@@ -187,7 +279,8 @@ class Screen:
         if len(self._last) == SURE and len(set(self._last)) == 1 and self._last[-1] is not None:
             self._answer = self._last[-1]
 
-    def game(self) -> bool | None:
+    def game(self, sounds_like_game: bool = False) -> bool | None:
+        self._sounds_like_game = sounds_like_game
         now = time.monotonic()
         if now - self._looked > STALE_S or now - self._seen > LOST_S:
             return None

@@ -8,8 +8,6 @@ import signal
 import subprocess
 import sys
 
-import numpy as np
-
 from . import model
 
 
@@ -50,13 +48,10 @@ def _ads(args) -> dict | None:
     if args.ads is None:
         return None
     options = {"source": args.ads, "volume_db": args.ads_volume, "corrected": button, "log": args.ads_log}
-    if getattr(args, "ads_screen", False):
+    if getattr(args, "screen", False):
         from . import screen
 
-        files = sorted(screen.LOGOS.glob("*.npz"))
-        if not files:
-            raise SystemExit("no channel logo known yet: run `joe-less learn-logo CHANNEL` during a game")
-        options["screen"] = screen.Screen(files).game
+        options["screen"] = screen.Screen(sorted(screen.LOGOS.glob("*.npz"))).game
     return options
 
 
@@ -76,8 +71,7 @@ def _learn_logo(args) -> int:
         known = screen.learn(islice(screen.Grabber().pictures(), int(screen.LEARN_S / screen.CHECK_S)))
     except (ValueError, OSError) as e:
         raise SystemExit(f"nothing learned: {e}") from None
-    screen.LOGOS.mkdir(parents=True, exist_ok=True)
-    np.savez(screen.LOGOS / f"{args.channel}.npz", **known)
+    screen.save(args.channel, known)
     print(f"learned the logo of {args.channel}, at line {known['top']}, column {known['left']}", file=sys.stderr)
     return 0
 
@@ -233,12 +227,16 @@ def main(argv: list[str] | None = None) -> int:
     k.add_argument("--list", action="store_true", help="list sound outputs and exit")
     k.add_argument("--latency", type=int, default=30, metavar="MS", help="buffering on each side (default 30)")
     k.add_argument(
-        "--ads-screen", action="store_true", help="with --ads: look for the channel's logo on the screen (see learn-logo)"
+        "--no-screen",
+        dest="screen",
+        action="store_false",
+        help="with --ads: go by the sound only, do not look for (or learn) the channel's logo on the screen",
     )
+    k.add_argument("--ads-screen", action="store_true", help=argparse.SUPPRESS)  # now always so
     _engine_args(k)
     k.set_defaults(func=_desktop)
 
-    g = sub.add_parser("learn-logo", help="learn a channel's logo from the screen, during a game, for --ads-screen")
+    g = sub.add_parser("learn-logo", help="learn a channel's logo from the screen right now (`desktop --ads` does it by itself)")
     g.add_argument("channel", type=_name, help="a name for it, e.g. espn")
     g.set_defaults(func=_learn_logo)
 

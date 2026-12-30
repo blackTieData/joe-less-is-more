@@ -400,8 +400,8 @@ class AdBreaks:
     `lookahead_s` holds the sound back so that a break, noticed a few seconds late, is
     still replaced from its start to its end. Without it (live sound) nothing is delayed
     and the change is made when the break is noticed. `screen` tells whether the game is on
-    the screen, or None; it is believed over the sound. `delay` is how many samples the
-    sound to change trails the sound listened to.
+    the screen, or None, given whether it sounds like the game; it is believed over the
+    sound. `delay` is how many samples the sound to change trails the sound listened to.
     """
 
     def __init__(
@@ -412,7 +412,7 @@ class AdBreaks:
         volume_db: float = 0.0,
         corrected: Callable[[], bool] = lambda: False,
         log: str | None = None,
-        screen: Callable[[], bool | None] | None = None,
+        screen: Callable[[bool], bool | None] | None = None,
         lookahead_s: float = 0.0,
         delay: int = 0,
     ):
@@ -423,7 +423,8 @@ class AdBreaks:
         self._filler = None if source == "mute" else Filler(source, wait=lookahead_s > 0)
         self._volume_db = volume_db
         self._corrected = corrected
-        self._screen = screen or (lambda: None)
+        self._screen = screen or (lambda sounds_like_game: None)
+        self._break_on_screen = False
         self._not_believed: bool | None = None  # what the screen said when the user corrected it
         self._delay = delay
         self.latency = int(lookahead_s * SR)  # samples the sound is held back
@@ -439,14 +440,20 @@ class AdBreaks:
         breaks replaced. Without lookahead the result has the shape of `sound`."""
         before = self._detector.in_break
         changes = self._detector.push(np.asarray(heard)[:, self._ears].mean(axis=1, dtype=np.float32))
-        game = self._screen()
+        # A break that was called by the screen does not mean that it sounds like one.
+        by_sound = not self._detector.in_break or self._break_on_screen
+        game = self._screen(by_sound and self._detector.crowd > 0.5)
         if game != self._not_believed:
             self._not_believed = None
-        if self._corrected():
+        corrected = self._corrected()
+        if corrected:
             self._detector.correct()
             self._not_believed = game
             self._changes = [(0, self._detector.in_break)]  # right away
             self._tell(self._detector.in_break)
+        self._break_on_screen = game is False and self._not_believed is None
+        if corrected:
+            pass
         elif game is not None and self._not_believed is None:
             if self._detector.in_break == game:
                 self._detector.follow(not game)
