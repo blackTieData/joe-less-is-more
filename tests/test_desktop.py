@@ -61,3 +61,23 @@ def test_watch_moves_a_looping_stream_back_and_stops_it_when_it_cannot(monkeypat
     desktop._watch(play, "hdmi", stop)
     assert calls[0] == ("move-sink-input", "9", "hdmi")
     assert killed == [True]
+
+
+def test_watch_gives_a_new_stream_time_to_connect(monkeypatch):
+    from types import SimpleNamespace
+
+    def watch(looks, unconnected):
+        killed, moves, left = [], [], list(range(looks))
+        monkeypatch.setattr(desktop, "_playing_to", lambda pid: ("9", "" if len(moves) < unconnected else "hdmi"))
+
+        def refuse(*a):
+            moves.append(a)
+            raise SystemExit("Invalid argument")
+
+        monkeypatch.setattr(desktop, "_pactl", refuse)
+        stop = SimpleNamespace(wait=lambda t: left.pop() == 0)
+        desktop._watch(SimpleNamespace(pid=22, kill=lambda: killed.append(True)), "hdmi", stop)
+        return bool(killed)
+
+    assert not watch(20, unconnected=desktop.TRIES - 1)
+    assert watch(20, unconnected=99)

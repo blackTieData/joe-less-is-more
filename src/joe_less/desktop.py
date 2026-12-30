@@ -28,6 +28,7 @@ from .live import HOP, pump
 SINK = "joe_less"
 CHANNELS = 2
 BLOCK_BYTES = HOP * CHANNELS * 4  # int32
+TRIES = 5  # half a second apart, to bring our sound to the real output
 SPARE_BLOCKS = 4  # queue allowed beyond the sound system's own chunk size
 ENV = {**os.environ, "LC_ALL": "C"}  # pactl's output is translated otherwise
 
@@ -66,16 +67,22 @@ def _watch(play: subprocess.Popen, output: str, stop: threading.Event) -> None:
 
     If that output disappears (TV switched off), the sound system may move our stream to
     the default output, which is our own virtual one: a feedback loop. Move it back, or
-    stop playing when that is not possible.
+    stop playing when that is not possible. A stream that has just started is not connected
+    to any output for a moment and cannot be moved yet, so that gets a few tries.
     """
+    failed = 0
     while True:
+        now = None
         try:
             now = _playing_to(play.pid)
             if now and now[1] != output:
                 _pactl("move-sink-input", now[0], output)
+            failed = 0
         except SystemExit:
-            play.kill()
-            return
+            failed += 1
+            if failed == TRIES or (now and now[1] == SINK):
+                play.kill()
+                return
         if stop.wait(0.5):
             return
 
