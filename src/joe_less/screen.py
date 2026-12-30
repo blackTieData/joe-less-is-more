@@ -1,9 +1,10 @@
 """Tell the game from commercials by the channel's logo on the screen.
 
 Channels lay a faint logo over a corner of their own broadcast, not over commercials.
-Score displays are no good for this: they are gone during replays, and a ticker shows those of
-other games all through the breaks. `Screen` looks once a second whether a known logo is
-there. When none is, it learns the one of this channel while the game goes on by the sound.
+`Screen` looks once a second whether a known logo is there. When none is, it learns the one
+of this channel while the game goes on by the sound. Some channels have none; then it learns
+the game's score display and looks for ice (see `scoreboard`). These say less: they are gone
+during replays, too.
 Needs Linux with X11.
 """
 
@@ -18,10 +19,12 @@ import time
 from collections import deque
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
-from typing import Iterable
+from typing import Callable, Iterable
 
 import av
 import numpy as np
+
+from . import scoreboard
 
 SCALE = 1080  # pictures are looked at as if the screen had this many lines
 CORNER = (200, 420)  # lines and columns of the corners in which a logo is looked for
@@ -37,6 +40,7 @@ NO_MATCH = 0.25  # commercials stay below 0.2; in between, the picture behind th
 SURE = 2  # looks in a row before the answer changes
 CHECK_S = 1.0
 LEARN_S = 90
+LEARN_AGAIN_S = 900  # when there was nothing to learn, wait longer each time, up to this
 LOGOS = Path("~/.config/joe-less/logos").expanduser()  # one file per channel
 STALE_S = 5.0  # an answer older than this is none
 SEARCH_S = 240.0  # logo not seen for longer than a commercial break: perhaps another channel
@@ -98,10 +102,10 @@ def _leave_ctrl_c_alone() -> None:
     signal.signal(signal.SIGINT, signal.SIG_IGN)
 
 
-def _find_apart(seen: list[np.ndarray], width: int) -> dict:
-    """`find` in a process of its own: it takes a second or so, in which the sound must go on."""
+def _apart(work: Callable, *args):
+    """Do the work in a process of its own: it takes a second or so, in which the sound must go on."""
     with ProcessPoolExecutor(1, multiprocessing.get_context("spawn"), _leave_ctrl_c_alone) as apart:
-        return apart.submit(find, seen, width).result()
+        return apart.submit(work, *args).result()
 
 
 def _steadiest(raw: np.ndarray) -> tuple[float, np.ndarray, int, int] | None:
@@ -151,6 +155,7 @@ class Grabber:
         os.environ.setdefault("DISPLAY", ":0")  # when started over ssh
         os.environ.setdefault("XAUTHORITY", os.path.expanduser("~/.Xauthority"))
         self._rate = f"{1000 / every_s:.0f}/1000"
+        self.tiny: np.ndarray | None = None  # the latest picture, small and in color
         with self._open() as screen:
             self.width, self.height = screen.streams.video[0].width, screen.streams.video[0].height
 
@@ -167,13 +172,15 @@ class Grabber:
         w, h = min(w, self.width - x), min(h, self.height - y)
         with self._open(f"+{x},{y}", video_size=f"{w}x{h}") as part:
             for frame in part.decode(video=0):
+                self.tiny = frame.reformat(*scoreboard.TINY[::-1], "rgb24", interpolation="AREA").to_ndarray()
                 yield frame.reformat(width, height, "gray", interpolation="AREA").to_ndarray().astype(np.float32)
 
 
 class Screen:
     """Watches for channel logos in the background. `game()` is True, False or None (cannot tell).
 
-    `files` are the logos known so far. As long as none of them is seen, it looks for a new one.
+    `files` are the logos known so far. As long as none of them is seen, it looks for a new one,
+    and goes by the score display and by ice if the channel has no logo.
     """
 
     def __init__(self, files: Iterable[str | os.PathLike], pictures: Iterable[np.ndarray] | None = None):
@@ -185,6 +192,9 @@ class Screen:
         self._answer: bool | None = None
         self._looked = self._seen = float("-inf")
         self._sounds_like_game = False
+        self._boards: list[scoreboard.Board] = []
+        self._ice = scoreboard.Ice()
+        self._boards_looked = self._board_seen = float("-inf")
         self.score = 0.0
         self._pictures = None if pictures is None else iter(pictures)  # instead of the screen's
         threading.Thread(target=self._watch, daemon=True).start()
@@ -240,35 +250,66 @@ class Screen:
         raise OSError("no more pictures")
 
     def _search(self) -> None:
-        """Look at all corners until a known logo shows up or a new one is learned."""
-        corners_seen: list[np.ndarray] = []
-        told = False
-        for picture in self._pictures or Grabber().pictures():
+        """Look at the whole screen until a known logo shows up or a new one is learned."""
+        enough = int(LEARN_S / CHECK_S)
+        in_corners: deque[np.ndarray] = deque(maxlen=enough)
+        small: deque[np.ndarray] = deque(maxlen=enough)
+        wait, told = enough, False
+        grabber = Grabber() if self._pictures is None else None
+        for picture in self._pictures or grabber.pictures():
             if self._logos:
                 self.look(self._best(picture))
                 if self._answer:
                     print("channel logo recognized, going by the screen", file=sys.stderr)
                     return
+            small_picture = scoreboard.shrink(picture)
+            self._look_for_game(small_picture, grabber.tiny if grabber else scoreboard.tiny(picture))
             # Commercials have no logo, or one of their own.
-            if not self._sounds_like_game:
+            if not self._sounds_like_game or time.monotonic() - self._board_seen < SEARCH_S:
                 continue
-            if not corners_seen and not told:
+            if not told:
                 print("no known channel logo yet: learning it, going by the sound meanwhile", file=sys.stderr)
                 told = True
-            corners_seen.append(corners(picture))
-            if len(corners_seen) < LEARN_S / CHECK_S:
+            in_corners.append(corners(picture))
+            small.append(small_picture)
+            wait -= 1
+            if wait > 0:
                 continue
             try:
-                known = _find_apart(corners_seen, picture.shape[1])
+                known = _apart(find, list(in_corners), picture.shape[1])
             except ValueError:
-                corners_seen = corners_seen[len(corners_seen) // 2 :]
+                # Not the channel whose logo was seen before, so that one is not missing.
+                self._seen = float("-inf")
+                found = _apart(scoreboard.find, list(small))
+                if found:
+                    self._boards = [scoreboard.Board(**board) for board in found]
+                    self._board_seen = time.monotonic()
+                    print("no channel logo, but a scoreboard: will go by it after the next break", file=sys.stderr)
+                enough = min(2 * enough, int(LEARN_AGAIN_S / CHECK_S))
+                wait = enough
                 continue
             file = save(time.strftime("logo-%Y%m%d-%H%M%S"), known)
             self._add(known)
+            self._boards = []
             self._seen = time.monotonic()
             print(f"channel logo learned, going by the screen ({file})", file=sys.stderr)
             return
         raise OSError("no more pictures")
+
+    def _look_for_game(self, picture: np.ndarray, tiny: np.ndarray) -> None:
+        now = time.monotonic()
+        trusted = self._ice.trusted
+        self._ice.look(tiny, self._sounds_like_game)
+        if self._ice.trusted and not trusted:
+            print("this looks like hockey: seeing the ice means that the game is on", file=sys.stderr)
+        for board in self._boards:
+            trusted = board.trusted
+            board.look(picture, self._sounds_like_game)
+            if board.seen:
+                self._board_seen = now
+            if board.trusted and not trusted:
+                print("the scoreboard went away with the game: going by it from now on", file=sys.stderr)
+        self._boards_looked = now
 
     def look(self, score: float) -> None:
         now = time.monotonic()
@@ -282,6 +323,8 @@ class Screen:
     def game(self, sounds_like_game: bool = False) -> bool | None:
         self._sounds_like_game = sounds_like_game
         now = time.monotonic()
+        if now - self._boards_looked <= STALE_S and any(sign.visible for sign in (self._ice, *self._boards)):
+            return True
         if now - self._looked > STALE_S or now - self._seen > LOST_S:
             return None
         return self._answer

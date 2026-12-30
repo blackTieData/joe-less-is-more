@@ -3,7 +3,7 @@ import time
 import numpy as np
 import pytest
 
-from joe_less import ads, screen
+from joe_less import ads, scoreboard, screen
 
 SR = 48000
 rng = np.random.default_rng(0)
@@ -155,7 +155,7 @@ def test_learns_an_unknown_channel_by_itself_during_the_game_only(logos):
 
 
 def test_keeps_trying_when_there_is_no_logo(logos):
-    said, _ = answers([], [scene(i) for i in range(20)] + [with_logo(scene(i)) for i in range(20, 60)])
+    said, _ = answers([], [scene(i) for i in range(20)] + [with_logo(scene(i)) for i in range(20, 75)])
     assert said[19] is None and said[-1] is True
 
 
@@ -196,3 +196,143 @@ def test_the_screen_is_believed_over_the_sound_until_corrected():
     assert heard()
     says[0] = None
     assert heard(5)
+
+
+def with_score(picture, i, top=60, left=60):
+    """Like a hockey broadcast's: a solid box, in which the clock changes."""
+    letters = lambda seed, w: np.kron(np.random.default_rng(seed).integers(0, 2, (4, w // 10)), np.ones((10, 10))) * 235  # noqa: E731
+    picture = picture.copy()
+    picture[top : top + 105, left : left + 500] = 15
+    picture[top + 60 : top + 105, left : left + 500] = 240
+    for x, seed in ((20, 1), (150, 2), (270, 3), (400, 4)):
+        picture[top + 10 : top + 50, left + x : left + x + 80] = letters(seed, 80)
+    picture[top + 62 : top + 102, left + 150 : left + 250] = 240 - letters(1000 + i, 100)
+    return picture
+
+
+def boards(pictures):
+    return scoreboard.find([scoreboard.shrink(p) for p in pictures])
+
+
+@pytest.mark.parametrize("top, left", [(60, 60), (60, 1360), (940, 700)])
+def test_finds_the_scoreboard_wherever_it_is(top, left):
+    pictures = [with_score(scene(i), i, top, left) if i % 4 else scene(i) for i in range(40)]  # replays now and then
+    (found,) = boards(pictures)
+    assert abs(found["top"] * 2 - top) < 12 and abs(found["left"] * 2 - left) < 12
+    board = scoreboard.Board(**found)
+    for i in range(100, 120):
+        board.look(scoreboard.shrink(with_score(scene(i), i, top, left)), True)
+        assert board.score > 0.8
+        board.look(scoreboard.shrink(scene(i)), True)
+        assert board.score < 0.5
+    for level in (0, 128, 255):
+        board.look(np.full((540, 960), level, np.uint8), True)
+        assert board.score < 0.5
+
+
+def test_there_is_no_scoreboard_in_a_plain_game_or_a_ticker_across_the_screen():
+    assert boards(scene(i) for i in range(40)) == []
+    assert all(b["usual"].shape[1] < 400 for b in boards(with_real_ticker(scene(i), i) for i in range(40)))
+
+
+def test_a_scoreboard_counts_after_it_was_gone_in_a_break():
+    small = scoreboard.shrink
+    board = scoreboard.Board(**boards(with_score(scene(i), i) for i in range(40))[0])
+    shown = lambda i: small(with_score(scene(i), i))  # noqa: E731
+    board.look(shown(50), True), board.look(shown(51), True)
+    assert board.visible is None  # could be a ticker
+    for i in range(20):
+        board.look(small(scene(i)), True)  # a replay proves nothing
+    for i in range(20):
+        board.look(shown(i), False)  # still there in the break, as a ticker would be
+    assert not board.trusted
+    for i in range(scoreboard.GONE):
+        board.look(small(scene(i)), False)
+    assert board.trusted and board.visible is None
+    board.look(shown(60), False)
+    assert board.visible is None
+    board.look(shown(61), False)
+    assert board.visible is True
+
+
+def test_goes_by_the_scoreboard_on_a_channel_without_a_logo(logos):
+    def step(sounds, picture):
+        return lambda known: (known.game(sounds), picture)[1]
+
+    pictures = [step(True, with_score(scene(i), i)) for i in range(25)]
+    pictures += [step(False, scene(i)) for i in range(30, 45)]  # commercials
+    pictures += [step(False, with_score(scene(i), i)) for i in range(50, 56)]  # back, not yet by the sound
+    pictures += [step(True, scene(i)) for i in range(60, 64)]  # a replay
+    said, known = answers([], pictures)
+    assert said[:40] == [None] * 40
+    assert said[42:45] == [True] * 3
+    assert said[-1] is None
+    assert not list(logos.glob("*.npz")) if logos.exists() else True
+
+
+def test_the_logo_of_the_last_channel_is_not_missed_forever(logos, monkeypatch):
+    monkeypatch.setattr(screen, "SEARCH_S", 0.2)
+    a = screen.save("a", screen.learn(with_logo(scene(i)) for i in range(20)))
+
+    def later(i):
+        time.sleep(0.02)
+        return scene(i)
+
+    pictures = [with_logo(scene(i)) for i in range(5)] + [lambda known, i=i: later(i) for i in range(5, 60)]
+    said, _ = answers([a], pictures)
+    assert said[4] is True and False in said and said[-1] is None
+
+
+def test_what_is_not_there_is_looked_for_less_and_less(logos, monkeypatch):
+    tries = []
+    monkeypatch.setattr(screen, "_apart", lambda work, *args: tries.append(work) or work(*args))
+    monkeypatch.setattr(scoreboard, "find", lambda seen: [])
+    answers([], [scene(i % 40) for i in range(200)])
+    assert tries.count(screen.find) == 3  # after 20, 60 and 140 pictures
+
+
+def rink(i, top=60, level=225):
+    """The wide view of a hockey game: a dark crowd above bright ice with some players on it."""
+    picture = scene(i) * 0.4
+    picture[top + 340 :] = level
+    r = np.random.default_rng(i)
+    for y, x in zip(r.integers(450, 950, 10), r.integers(0, 1800, 10)):
+        picture[y : y + 90, x : x + 40] = 30
+    return picture
+
+
+def test_ice_is_not_any_white_picture():
+    look = lambda picture: scoreboard.ice_color(scoreboard.tiny(picture)) is not None  # noqa: E731
+    assert all(look(rink(i)) for i in range(20))
+    assert not any(look(scene(i)) for i in range(20))
+    assert not look(np.full((1080, 1920), 225.0))  # white all over
+    assert not look(rink(1, level=255))  # a product on a white table
+    ice = np.repeat(scoreboard.tiny(rink(1))[:, :, :1], 3, axis=2)
+    assert scoreboard.ice_color(ice) is not None
+    for color in ((90, 160, 70), (230, 200, 150), (150, 190, 240)):  # grass, a wooden floor, the sky
+        picture = ice.copy()
+        picture[ice[:, :, 0] > 200] = color
+        assert scoreboard.ice_color(picture) is None
+
+
+def test_ice_ends_a_break_only_when_the_game_was_on_ice(logos):
+    def step(sounds, picture):
+        return lambda known: (known.game(sounds), picture)[1]
+
+    back = [step(False, scene(i)) for i in range(10)] + [step(False, rink(i)) for i in range(60, 66)]
+    said, _ = answers([], [step(True, rink(i)) for i in range(30)] + back)
+    assert said[30:40] == [None] * 10 and said[42:46] == [True] * 4
+    said, _ = answers([], [step(True, scene(i)) for i in range(30)] + back)
+    assert said == [None] * len(said)
+
+
+def test_ice_up_to_the_top_counts_in_the_color_of_this_game():
+    ice = scoreboard.Ice()
+    blue = np.array([-2, 0, 8])
+    for i in range(30):
+        ice.look(scoreboard.tiny(rink(i)) + blue, True)
+    assert ice.trusted
+    for color, there in (((221, 223, 230), True), ((225, 225, 225), None), ((242, 242, 250), None), ((255, 255, 255), None)):
+        for _ in range(4):
+            ice.look(np.full((54, 96, 3), color), False)
+        assert ice.visible is there, color

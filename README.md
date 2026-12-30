@@ -116,9 +116,12 @@ too. Channels lay a faint logo over a corner of their own broadcast, but not ove
 - It looks once a second and changes its mind after two looks. The next time it knows the channel.
 - After a change to a channel it does not know, the sound can stay off for about 5 minutes until
   it has learned the new logo. The correction button below brings it back at once.
-- Score displays are not used: they go away during replays, and tickers show other games.
-  Anything on a solid background is not taken for a logo, so a channel with such a logo is
-  left to the sound.
+- Some channels have no logo, or one on a solid background, which is not taken for one. Then it
+  learns the game's score display and, in hockey, the ice. Seeing either means that the game is
+  on, so the sound is back sooner and is not muted by mistake. Not seeing them means nothing, as
+  replays and close-ups have neither: a break still starts by the sound.
+- The score display counts only after it was gone during a break, as a ticker with other games'
+  scores stays. Ice counts once it has been common while the game was on.
 - Learned logos are in `~/.config/joe-less/logos`. If a wrong one was learned, delete its file.
 - `--no-screen` turns this off; `joe-less learn-logo NAME` learns a logo right now.
 
