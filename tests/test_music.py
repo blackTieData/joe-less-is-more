@@ -100,6 +100,13 @@ def test_shuffle_plays_each_song_once_a_round(folder):
     assert all(a != b for a, b in zip(heard, heard[1:]))
 
 
+def test_shuffle_never_plays_a_song_twice_in_a_row(folder, monkeypatch):
+    monkeypatch.setattr(music.threading.Thread, "start", lambda self: None)  # only the order counts here
+    filler = music.Filler(str(folder), shuffle=True)
+    order = [filler._turn().path for _ in range(600)]
+    assert all(a != b for a, b in zip(order, order[1:]))
+
+
 def test_skip_goes_to_the_next_song(folder):
     for i in range(3):
         tone(folder / f"0{i + 1} Artist - Song {i + 1}.wav", 400 + 200 * i, seconds=20)  # longer than is kept ready

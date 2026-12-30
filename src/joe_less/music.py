@@ -132,6 +132,7 @@ class Filler:
             what = "no songs in" if os.path.exists(source) else "no such file or folder to play during commercials:"
             raise SystemExit(f"{what} {source}")
         self._order: deque[str] = deque()
+        self._latest: str | None = None  # taken from it
         self._coming: Song | None = None
         self._last: Song | None = None
         self.song: Song | None = None  # what is being heard
@@ -157,10 +158,11 @@ class Filler:
             order = list(self._songs)
             if self._shuffle:
                 random.shuffle(order)
-                if self._coming and order[0] == self._coming.path:
+                if order[0] == self._latest:  # not the same one twice in a row
                     order.append(order.pop(0))
             self._order.extend(order)
-        return self._order.popleft()
+        self._latest = self._order.popleft()
+        return self._latest
 
     def _turn(self) -> Song:
         song, self._coming = self._coming, None
