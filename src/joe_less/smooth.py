@@ -6,12 +6,13 @@ and lets the odd consonant through on its own. Both are heard as small thumps. O
 crowd the estimate is also hesitant: it catches only part of many words, and the rest
 is heard as commentary flicking in and out.
 
-`press` pushes hesitant estimates further. `Smoother` then works per frequency band:
-where speech is being removed or was a moment ago, gaps are filled with noise at the
-level the crowd had just before; and while the announcer is talking, short bursts above
-the usual level are held down in every band, including those where the estimate missed
-the voice. Neither uses future frames, so they add no delay, and while no speech is
-being removed they change nothing.
+`press` pushes hesitant estimates further. `Smoother` then does two things. Subtracting
+takes some of the crowd along, just where and when there was voice, and the outline of the
+words is heard in the holes this leaves. So each frequency gets back, as noise, as much
+crowd as was taken from it. And while the announcer is talking, short bursts above the
+usual level are held down in every band, including those where the estimate missed the
+voice. Neither uses future frames, so they add no delay, and while no speech is being
+removed they change nothing.
 """
 
 from __future__ import annotations
@@ -19,7 +20,8 @@ from __future__ import annotations
 import numpy as np
 
 HOP_S = 0.01
-SETTLE = 3  # frames without speech before a band is used to learn the crowd's level
+SHARE = 0.4  # with less than this share taken for speech, a frequency shows the crowd's level
+KNOWN = 20  # frames in which a frequency has to have shown it
 USUAL = 50  # frames (0.5 s) whose median is a band's usual level
 
 
@@ -45,7 +47,7 @@ class Smoother:
         band_start: np.ndarray,
         band_size: np.ndarray,
         release_s: float = 0.15,  # how long the smoothing lingers after speech stops
-        fill_db: float = 0.0,  # gaps are filled up to this level relative to the crowd
+        fill_db: float = 0.0,  # level of the crowd that is put back, relative to what was taken
         burst_db: float = 3.0,  # bursts are softened from this level above their surroundings
         burst_slope: float = 0.1,  # dB let through per dB above that (1 = no softening)
         talk_release_s: float = 0.15,  # how long all bands stay guarded after a word
@@ -57,17 +59,16 @@ class Smoother:
         self._fill = 10 ** (fill_db / 10)
         self._burst = 10 ** (burst_db / 10)
         self._burst_exponent = (1 - burst_slope) / 2  # power ratio to amplitude gain
-        self._up, self._down = _per_hop(0.7), _per_hop(0.2)
-        self._gap_mem = _per_hop(0.02)
+        self._learn = 1 - _per_hop(0.7)
         self._talk_release = _per_hop(talk_release_s)
         self._rng = np.random.default_rng(0)
         bands = len(band_size)
         self._active = np.zeros(bands)  # 0 = no speech being removed here, 1 = fully
-        self._crowd = np.zeros(bands)  # power while no speech is being removed
-        self._heard = np.zeros(bands)  # frames that went into `_crowd`
-        self._since = np.zeros(bands)  # frames since speech was last removed
-        self._gap = np.zeros(bands)  # power of what is left, very short average
-        self._recent = np.zeros((USUAL, bands))  # the same for the latest frames, as a ring
+        bins = len(self._band_of_bin)
+        self._crowd = np.zeros(bins)  # its power at each frequency, seen past the speech
+        self._weight = np.zeros(bins)  # of what went into `_crowd`
+        self._heard = np.zeros(bins)  # frames that went into `_crowd`
+        self._recent = np.zeros((USUAL, bands))  # power of what is left, latest frames, as a ring
         self._frames = 0
         self._talk = 0.0  # 0 = announcer silent, 1 = talking
 
@@ -92,35 +93,38 @@ class Smoother:
         # A median ignores the bursts themselves, yet follows a roar within a quarter second.
         self._recent[self._frames % USUAL] = p_rest
         self._frames += 1
+
+        # Learn the crowd's level from every frequency that has next to no speech in it right
+        # now. There are always some, between the words and between the tones of the voice, so
+        # this works while the announcer never stops. Missed words must not pass for crowd,
+        # hence the limit while the announcer is talking.
+        share = np.clip(np.abs(speech) / (np.abs(mix) + 1e-9), 0, 1)
+        power = rest.real.astype(float) ** 2 + rest.imag.astype(float) ** 2
+        known = self._heard >= KNOWN
+        limit = self._burst * np.median(self._recent[: self._frames], axis=0)
+        calm = np.where(guarded > 0, np.minimum(1, limit / (p_rest + 1e-20)), 1)[self._band_of_bin]
+        learn = np.where(share < SHARE, self._learn, 0.0)
+        self._crowd += learn * (power * calm - self._crowd)
+        self._weight += learn * (1 - self._weight)
+        self._heard += share < SHARE
+
         idle = guarded == 0
-        calm = p_rest
-        if not idle.all():
-            limit = self._burst * np.median(self._recent[: self._frames], axis=0)
-            calm = np.where(idle, p_rest, np.minimum(p_rest, limit))
-
-        # Learn the crowd's level between words. It follows a drop faster than a rise,
-        # so a cut to a quiet studio does not keep the stadium's level for long. Missed
-        # words must not pass for crowd, hence `calm`.
-        self._since = np.where(removed_db < 1, self._since + 1, 0)
-        learn = self._since > SETTLE
-        memory = np.where(calm > self._crowd, self._up, self._down)
-        memory = np.minimum(memory, self._heard / (self._heard + 1))
-        self._crowd = np.where(learn, self._crowd * memory + calm * (1 - memory), self._crowd)
-        self._heard += learn
-        known = self._heard >= 20
-
-        self._gap = self._gap * self._gap_mem + p_rest * (1 - self._gap_mem)
         if idle.all():
             return speech
+        crowd = np.convolve(self._crowd / (self._weight + 1e-9), np.ones(5) / 5, "same")
+        crowd_band = np.add.reduceat(crowd, self._start) / self._size
 
-        ceiling = np.maximum(limit, self._burst * self._crowd)
+        ceiling = np.maximum(limit, self._burst * crowd_band)
         gain = np.ones_like(p_rest)
-        over = known & (p_rest > ceiling)
+        over = known[self._start] & (p_rest > ceiling)
         gain[over] = (ceiling[over] / p_rest[over]) ** (self._burst_exponent * guarded[over])
-        missing = np.minimum(self._crowd * self._fill, p_mix) - np.minimum(self._gap, p_rest)
-        fill = np.sqrt(np.where(known, np.maximum(missing, 0) * active, 0) / 2)
 
-        shaped = rest * gain[self._band_of_bin]
+        # Of the crowd, (1 - share)^2 is left. Never put back more than was taken in all: the
+        # crowd may have become quieter since its level was learned.
+        fill = np.where(known, self._fill * crowd * (1 - (1 - share) ** 2), 0)
+        taken = np.maximum(p_mix - p_rest, 0)
+        fill *= np.minimum(1, taken / (np.add.reduceat(fill, self._start) / self._size + 1e-20))[self._band_of_bin]
+
         noise = self._rng.standard_normal((2, len(mix)))
-        shaped = shaped + (noise[0] + 1j * noise[1]) * fill[self._band_of_bin]
+        shaped = rest * gain[self._band_of_bin] + (noise[0] + 1j * noise[1]) * np.sqrt(fill / 2)
         return np.where(idle[self._band_of_bin], speech, mix - shaped)

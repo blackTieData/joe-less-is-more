@@ -99,3 +99,26 @@ def test_background_is_steadier_than_with_plain_subtraction(speech, crowd):
     # The crowd is uneven by itself; what counts is how much the removal adds to that.
     natural = unevenness(crowd[: -dfn.DELAY])
     assert unevenness(cleaned(True)) - natural < (unevenness(cleaned(False)) - natural) / 2
+
+
+def test_no_hole_in_the_shape_of_the_voice_is_left(smoother):
+    # Tones of a voice that come and go, without a pause in between. The estimate takes the
+    # crowd at those frequencies along.
+    crowd = crowd_frames(600)
+    there = np.zeros((600, dfn.BINS), dtype=bool)
+    for i in range(30, 600):
+        there[i, (i // 8 % 6) + 4 : 300 : 6] = True
+    mix = crowd + np.where(there, crowd_frames(600, seed=1) * 10, 0)
+    left = np.array([m - smoother(m, e) for m, e in zip(mix, np.where(there, mix, 0))])[200:]
+    there = there[200:]
+    outside = ~there & (np.arange(dfn.BINS) < 300)
+    assert abs(db(left[there]) - db(left[outside])) < 0.7
+
+
+def test_a_crowd_that_got_quieter_is_not_filled_louder(smoother):
+    crowd, voice, estimate = talking(300, np.zeros((300, dfn.BINS), dtype=bool))
+    crowd[100:] *= 0.1  # 20 dB down, and from then on the voice is everywhere
+    voice[100:] *= 0.02
+    mix = crowd + voice
+    left = np.array([m - smoother(m, e) for m, e in zip(mix, estimate * 0.02)])
+    assert db(left[150:]) < db(mix[150:]) + 0.5
