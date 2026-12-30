@@ -1,6 +1,6 @@
-# Joe Less Is More
+# Joe Less-Is-More
 
-Strips sports commentary from a live audio/video feed and leaves everything else
+Tired of the talking heads filling your ears with nonsense? This repo strips sports commentary from a live audio/video feed and leaves everything else
 (crowd, stadium, on-field sound) in place. Video is passed through untouched and
 the cleaned audio is rejoined in sync. Commercial breaks can be muted or replaced with
 other sound.
