@@ -154,11 +154,29 @@ detector's measurements, as numbers; no sound is recorded.
 
 ## Hardware
 
-Any small Linux PC with HDMI out. On the x86 machine this was developed on, the
-engine uses about 9% of one core per stereo or 5.1 feed, so an Intel N100-class
-mini PC has ample headroom. It has not been timed on a Raspberry Pi yet. For
-hookup 2 add a USB audio interface with the inputs and outputs your TV and
-speakers use (optical or analog).
+Any small Linux PC with HDMI out. No graphics card is needed.
+
+| | Minimum (estimated) | Recommended |
+|---|---|---|
+| Processor | 64-bit, 4 cores, Intel N100 class | Ryzen 5 or Core i5 from 2020 on, or better |
+| Memory | 4 GB; 2 GB without a browser (`live`) | 8 GB |
+| Free disk space | 1 GB | 1 GB, and room for your songs |
+| System | Linux with PipeWire or PulseAudio, Python 3.10 | the same, with an X11 session |
+
+- **X11** is needed for `desktop` to look at the screen and to show song names. Without it,
+  commercial breaks go by the sound alone.
+- **Tested on** one machine so far: a mini PC with a Ryzen 7 5800U, 16 GB and a 4K screen, running
+  Linux Mint 22.3. There `desktop --ads` takes about a third of one core and 360 MB of memory, plus
+  what the browser needs. Looking at the screen takes 1.4% of a core of that, and 7.5% while it
+  learns a channel.
+- **The minimum is an estimate** from that machine; nothing slower has been tried. The sound is
+  cleaned as it plays, so what counts is the speed of a single core, not how many there are.
+- **Raspberry Pi 5**: not tried yet. Older ones are probably too slow.
+- **Mac and Windows**: `desktop` does not work there. **Google TV, Fire TV, Roku**: cannot run this;
+  use hookup 2.
+
+For hookup 2 add a USB audio interface with the inputs and outputs your TV and speakers use
+(optical or analog).
 
 ## Hardware tests
 
