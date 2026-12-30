@@ -9,7 +9,7 @@ import av
 import numpy as np
 import pytest
 
-from clear_my_ears import model
+from joe_less import model
 
 CACHE = Path(__file__).parent / ".cache"
 ASSET_BASE = "https://raw.githubusercontent.com/Rikorose/DeepFilterNet/v0.5.6/"
@@ -53,7 +53,7 @@ def assets() -> dict:
 def model_home(assets):
     """Point the package at a test-local model directory, built from the cached archive."""
     home = CACHE / "home"
-    os.environ["CLEAR_MY_EARS_HOME"] = str(home)
+    os.environ["JOE_LESS_HOME"] = str(home)
     if not (model.default_model_dir() / "enc.onnx").exists():
         model.install(source=assets["model.tar.gz"])
     return home

@@ -4,7 +4,7 @@ import sys
 
 import av
 
-from clear_my_ears import cli
+from joe_less import cli
 
 
 def test_signal_toggles_removal():

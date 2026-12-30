@@ -1,6 +1,6 @@
 """Desktop path: act as the computer's sound output.
 
-Creates a virtual output called "Clear My Ears" and makes it the default. Whatever
+Creates a virtual output called "Joe Less" and makes it the default. Whatever
 programs play goes there as ordinary decoded sound, is cleaned, and continues to the
 real output (HDMI, for instance). Works with PipeWire and PulseAudio through the
 `pactl`, `parec` and `pacat` tools. Video is not involved, so the added delay matters.
@@ -25,7 +25,7 @@ from .ads import AdBreaks
 from .engine import Engine
 from .live import HOP, pump
 
-SINK = "clear_my_ears"
+SINK = "joe_less"
 CHANNELS = 2
 BLOCK_BYTES = HOP * CHANNELS * 4  # int32
 SPARE_BLOCKS = 4  # queue allowed beyond the sound system's own chunk size
@@ -133,7 +133,7 @@ def run(
     fmt = ["--raw", "--format=s32le", "--rate=48000", f"--channels={CHANNELS}", f"--latency-msec={latency_ms}"]
     module = _pactl(
         "load-module", "module-null-sink", f"sink_name={SINK}", "rate=48000", f"channels={CHANNELS}",
-        "sink_properties=device.description=Clear-My-Ears",
+        "sink_properties=device.description=Joe-Less",
     )  # fmt: skip
     record = play = writer = None
     stop = threading.Event()

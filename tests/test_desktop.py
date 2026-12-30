@@ -2,7 +2,7 @@ import os
 
 import numpy as np
 
-from clear_my_ears import desktop
+from joe_less import desktop
 
 BLOCK = desktop.BLOCK_BYTES
 
@@ -29,7 +29,7 @@ def test_writer_copies_exactly_then_blends_when_the_queue_builds_up():
 
 
 LISTS = {
-    ("list", "short", "sinks"): "46\thdmi\tm\ts\tRUNNING\n50\tclear_my_ears\tm\ts\tRUNNING",
+    ("list", "short", "sinks"): "46\thdmi\tm\ts\tRUNNING\n50\tjoe_less\tm\ts\tRUNNING",
     ("list", "sink-inputs"): 'Sink Input #7\n\tSink: 46\n\t\tapplication.process.id = "11"\n'
     'Sink Input #9\n\tSink: 50\n\t\tapplication.process.id = "22"\n',
 }
@@ -39,7 +39,7 @@ def test_finds_where_our_stream_plays(monkeypatch):
     monkeypatch.setattr(desktop, "_pactl", lambda *a: LISTS[a])
     assert desktop.outputs() == ["hdmi"]
     assert desktop._playing_to(11) == ("7", "hdmi")
-    assert desktop._playing_to(22) == ("9", "clear_my_ears")
+    assert desktop._playing_to(22) == ("9", "joe_less")
     assert desktop._playing_to(33) is None
 
 

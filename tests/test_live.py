@@ -4,8 +4,8 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from clear_my_ears import live
-from clear_my_ears.engine import Engine
+from joe_less import live
+from joe_less.engine import Engine
 
 HOP = live.HOP
 

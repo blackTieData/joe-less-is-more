@@ -9,8 +9,8 @@ import av
 import numpy as np
 import pytest
 
-from clear_my_ears import cli, media
-from clear_my_ears.engine import Engine
+from joe_less import cli, media
+from joe_less.engine import Engine
 
 RATE = 48000
 
@@ -149,7 +149,7 @@ def test_pipe_in_pipe_out(clip, tmp_path):
     out = tmp_path / "piped.mkv"
     with open(ts, "rb") as src, open(out, "wb") as dst:
         subprocess.run(
-            [sys.executable, "-m", "clear_my_ears.cli", "stream", "-", "-o", "-", "--audio-codec", "flac"],
+            [sys.executable, "-m", "joe_less.cli", "stream", "-", "-o", "-", "--audio-codec", "flac"],
             stdin=src,
             stdout=dst,
             check=True,

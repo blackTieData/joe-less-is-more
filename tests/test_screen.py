@@ -3,7 +3,7 @@ import time
 import numpy as np
 import pytest
 
-from clear_my_ears import ads, screen
+from joe_less import ads, screen
 
 SR = 48000
 rng = np.random.default_rng(0)

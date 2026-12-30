@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from clear_my_ears.engine import Engine, plan_buses
+from joe_less.engine import Engine, plan_buses
 
 D = Engine.latency
 

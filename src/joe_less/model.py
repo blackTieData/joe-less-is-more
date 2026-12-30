@@ -28,8 +28,8 @@ PARTS = ("enc", "erb_dec", "df_dec")
 
 
 def default_model_dir() -> Path:
-    root = os.environ.get("CLEAR_MY_EARS_HOME") or os.path.join(
-        os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "clear-my-ears"
+    root = os.environ.get("JOE_LESS_HOME") or os.path.join(
+        os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "joe-less"
     )
     return Path(root) / "dfn3-streaming"
 

@@ -4,8 +4,8 @@ import os
 import numpy as np
 import pytest
 
-from clear_my_ears import ads, cli, live, media
-from clear_my_ears.engine import Engine
+from joe_less import ads, cli, live, media
+from joe_less.engine import Engine
 
 SR = 48000
 

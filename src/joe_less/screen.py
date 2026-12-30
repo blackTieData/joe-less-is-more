@@ -32,7 +32,7 @@ NO_MATCH = 0.25  # commercials stay below 0.2; in between, the picture behind th
 SURE = 2  # looks in a row before the answer changes
 CHECK_S = 1.0
 LEARN_S = 90
-LOGOS = Path("~/.config/clear-my-ears/logos").expanduser()  # one file per channel
+LOGOS = Path("~/.config/joe-less/logos").expanduser()  # one file per channel
 STALE_S = 5.0  # an answer older than this is none
 LOST_S = 1800.0  # logo not seen for this long: another channel, or not full screen
 

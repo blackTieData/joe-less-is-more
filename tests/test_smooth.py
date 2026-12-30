@@ -1,8 +1,8 @@
 import numpy as np
 import pytest
 
-from clear_my_ears import dfn
-from clear_my_ears.smooth import Smoother, press
+from joe_less import dfn
+from joe_less.smooth import Smoother, press
 
 WIDTHS = dfn.erb_widths()
 STARTS = np.concatenate(([0], np.cumsum(WIDTHS)[:-1]))

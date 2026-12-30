@@ -1,4 +1,4 @@
-# clear-my-ears
+# Joe Less Is More
 
 Strips sports commentary from a live audio/video feed and leaves everything else
 (crowd, stadium, on-field sound) in place. Video is passed through untouched and
@@ -28,20 +28,20 @@ audio keeps its original timestamps, so picture and sound stay aligned.
 ```sh
 pip install -e ".[live]"        # drop [live] if you only use streams and files
 sudo apt install libportaudio2  # only for `live`
-clear-my-ears fetch-model       # optional: otherwise fetched on first run (8 MB)
+joe-less fetch-model            # optional: otherwise fetched on first run (8 MB)
 ```
 
 ## Ways to hook it up
 
 **0. The box's own sound output** (anything it plays, copy-protected or not: browser,
-apps). Plug it into the TV over HDMI and run `clear-my-ears desktop`. See test 1 below.
+apps). Plug it into the TV over HDMI and run `joe-less desktop`. See test 1 below.
 
 **1. The box plays the stream** (game available as a stream URL or file). The
 simplest setup: plug the box into the TV over HDMI.
 
 ```sh
-clear-my-ears stream https://example.com/game.m3u8 --play     # needs mpv or ffplay
-clear-my-ears stream game.mkv -o game-no-commentary.mkv
+joe-less stream https://example.com/game.m3u8 --play     # needs mpv or ffplay
+joe-less stream game.mkv -o game-no-commentary.mkv
 ```
 
 **2. TV audio loop** (works with every source, including apps on the TV, cable
@@ -49,8 +49,8 @@ boxes and streaming sticks). The TV shows the picture; its optical or analog
 audio output goes into the box, and the box feeds the speakers or soundbar.
 
 ```sh
-clear-my-ears devices
-clear-my-ears live --input "USB Audio" --output "USB Audio"
+joe-less devices
+joe-less live --input "USB Audio" --output "USB Audio"
 ```
 
 The sound should arrive roughly 60-90 ms after the picture (an estimate, not yet
@@ -63,7 +63,7 @@ HDCP switched off). Copy-protected sources will not capture; use hookup 2.
 
 ```sh
 ffmpeg -f v4l2 -input_format mjpeg -i /dev/video0 -f alsa -i hw:1 \
-       -c:v copy -c:a pcm_s16le -f nut - | clear-my-ears stream - --play
+       -c:v copy -c:a pcm_s16le -f nut - | joe-less stream - --play
 ```
 
 ## Commercial breaks
@@ -71,9 +71,9 @@ ffmpeg -f v4l2 -input_format mjpeg -i /dev/video0 -f alsa -i hw:1 \
 Add `--ads` to `stream`, `live` or `desktop`:
 
 ```sh
-clear-my-ears desktop --ads mute                            # silence
-clear-my-ears desktop --ads ~/Music/mix.mp3                 # a file; repeats
-clear-my-ears live --input "USB" --output "USB" --ads https://example.com/radio.mp3
+joe-less desktop --ads mute                            # silence
+joe-less desktop --ads ~/Music/mix.mp3                 # a file; repeats
+joe-less live --input "USB" --output "USB" --ads https://example.com/radio.mp3
 ```
 
 The other sound plays at the game's volume; `--ads-volume -6` makes it 6 dB quieter. It
@@ -102,15 +102,15 @@ faint logo over a corner of their own broadcast, but not over commercials. Learn
 channel, while a game is on full screen (90 s), then use it:
 
 ```sh
-clear-my-ears learn-logo espn
-clear-my-ears desktop --ads mute --ads-screen
+joe-less learn-logo espn
+joe-less desktop --ads mute --ads-screen
 ```
 
 It looks once a second and changes its mind after two looks. Until it has seen a known logo it goes by
 the sound. Score displays are not used: they go away during replays, and tickers show other games.
-Learned logos are in `~/.config/clear-my-ears/logos`. So far this was tried on one ESPN game.
+Learned logos are in `~/.config/joe-less/logos`. So far this was tried on one ESPN game.
 
-**When it is wrong**, press the correction button: `pkill -USR2 -x clear-my-ears`. It
+**When it is wrong**, press the correction button: `pkill -USR2 -x joe-less`. It
 switches between break and game at once and keeps it that way until the sound clearly
 changes.
 
@@ -118,7 +118,7 @@ changes.
 real time:
 
 ```sh
-clear-my-ears find-ads game.mkv
+joe-less find-ads game.mkv
 ```
 
 If a break is missed, run with `--ads-log ~/ads.log` and note the time. The file gets the
@@ -126,7 +126,7 @@ detector's measurements, as numbers; no sound is recorded.
 
 ## Controls
 
-- On/off while running: `pkill -USR1 -x clear-my-ears` (wire this to a button).
+- On/off while running: `pkill -USR1 -x joe-less` (wire this to a button).
   `--off` starts switched off.
 - What off means: with `stream`, untouched sound at the same delay, so sync never
   shifts. With `live`, a low-delay passthrough: samples are copied unchanged and
@@ -168,14 +168,14 @@ an ordinary video has sound. Then run this as the same user, at the mini PC or o
 
 ```sh
 sudo apt install pulseaudio-utils
-clear-my-ears desktop --list    # the real outputs
-clear-my-ears desktop           # clean what goes to the current output; Ctrl-C to stop
+joe-less desktop --list    # the real outputs
+joe-less desktop           # clean what goes to the current output; Ctrl-C to stop
 ```
 
 Play a game in the browser. From another terminal, switch cleaning off and on:
 
 ```sh
-pkill -USR1 -x clear-my-ears
+pkill -USR1 -x joe-less
 ```
 
 | Step | Pass |
@@ -192,7 +192,7 @@ pkill -USR1 -x clear-my-ears
 - Stereo only. Some services limit picture quality on Linux or do not support it; use
   test 3 for those.
 
-**Speed.** `clear-my-ears stream game.mkv -o cleaned.mkv` on any recording ends with a
+**Speed.** `joe-less stream game.mkv -o cleaned.mkv` on any recording ends with a
 line such as `6.5x real time`. Pass: 2x or better.
 
 ### Test 2: sound card alone
@@ -211,8 +211,8 @@ Pass: the recording plays back cleanly through the soundbar.
 ### Test 3: live loop
 
 ```sh
-clear-my-ears devices
-clear-my-ears live --input "USB" --output "USB"   # names from the list
+joe-less devices
+joe-less live --input "USB" --output "USB"   # names from the list
 ```
 
 Pass, over a full game: no regular clicks, no overrun message on exit, and a lag that is

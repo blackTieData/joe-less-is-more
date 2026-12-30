@@ -71,7 +71,7 @@ def _sounddevice():
     try:
         import sounddevice
     except ImportError:
-        raise SystemExit('live audio needs the "live" extra: pip install "clear-my-ears[live]"') from None
+        raise SystemExit('live audio needs the "live" extra: pip install "joe-less[live]"') from None
     except OSError:
         raise SystemExit("live audio needs PortAudio: sudo apt install libportaudio2") from None
     return sounddevice

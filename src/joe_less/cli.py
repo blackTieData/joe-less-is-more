@@ -14,7 +14,7 @@ from . import model
 
 
 class Switch:
-    """On/off state, flipped by SIGUSR1 (e.g. `pkill -USR1 -x clear-my-ears`)."""
+    """On/off state, flipped by SIGUSR1 (e.g. `pkill -USR1 -x joe-less`)."""
 
     def __init__(self, on: bool):
         self.on = on
@@ -30,7 +30,7 @@ class Switch:
 
 
 class Button:
-    """Pressed by SIGUSR2 (e.g. `pkill -USR2 -x clear-my-ears`); each press is reported once."""
+    """Pressed by SIGUSR2 (e.g. `pkill -USR2 -x joe-less`); each press is reported once."""
 
     def __init__(self):
         self.pressed = False
@@ -55,7 +55,7 @@ def _ads(args) -> dict | None:
 
         files = sorted(screen.LOGOS.glob("*.npz"))
         if not files:
-            raise SystemExit("no channel logo known yet: run `clear-my-ears learn-logo CHANNEL` during a game")
+            raise SystemExit("no channel logo known yet: run `joe-less learn-logo CHANNEL` during a game")
         options["screen"] = screen.Screen(files).game
     return options
 
@@ -204,7 +204,7 @@ def _find_ads(args) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="clear-my-ears", description="Remove sports commentary, keep the crowd.")
+    parser = argparse.ArgumentParser(prog="joe-less", description="Remove sports commentary, keep the crowd.")
     sub = parser.add_subparsers(dest="command", required=True)
 
     s = sub.add_parser("stream", help="file, network stream or pipe: video passes through, audio is cleaned")
@@ -248,7 +248,7 @@ def main(argv: list[str] | None = None) -> int:
     b.set_defaults(func=_find_ads)
 
     d = sub.add_parser("devices", help="list sound cards")
-    d.set_defaults(func=lambda a: print(__import__("clear_my_ears.live", fromlist=["x"]).list_devices()) or 0)
+    d.set_defaults(func=lambda a: print(__import__("joe_less.live", fromlist=["x"]).list_devices()) or 0)
 
     f = sub.add_parser("fetch-model", help="download and prepare the speech model (also happens on first run)")
     f.set_defaults(func=lambda a: print(model.install()) or 0)

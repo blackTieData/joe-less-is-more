@@ -3,7 +3,7 @@ import tarfile
 import numpy as np
 import onnxruntime as ort
 
-from clear_my_ears import dfn, model
+from joe_less import dfn, model
 
 
 def test_streaming_graphs_match_the_original_whole_sequence_graphs(assets, noisy, tmp_path):
