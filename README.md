@@ -2,7 +2,8 @@
 
 Strips sports commentary from a live audio/video feed and leaves everything else
 (crowd, stadium, on-field sound) in place. Video is passed through untouched and
-the cleaned audio is rejoined in sync.
+the cleaned audio is rejoined in sync. Commercial breaks can be muted or replaced with
+other sound.
 
 ## How it works
 
@@ -65,6 +66,64 @@ ffmpeg -f v4l2 -input_format mjpeg -i /dev/video0 -f alsa -i hw:1 \
        -c:v copy -c:a pcm_s16le -f nut - | clear-my-ears stream - --play
 ```
 
+## Commercial breaks
+
+Add `--ads` to `stream`, `live` or `desktop`:
+
+```sh
+clear-my-ears desktop --ads mute                            # silence
+clear-my-ears desktop --ads ~/Music/mix.mp3                 # a file; repeats
+clear-my-ears live --input "USB" --output "USB" --ads https://example.com/radio.mp3
+```
+
+The other sound plays at the game's volume; `--ads-volume -6` makes it 6 dB quieter. It
+rests between breaks and carries on where it stopped. A stream needs a direct address,
+not a web page or a `.pls` / `.m3u` list. If it fails, the break is silent.
+
+**How a break is noticed.** The crowd is always there during a game, under the announcer
+and the arena's music. Commercials do not have it. The program learns how this game's
+crowd sounds and calls a break when it has been missing for 1.5 to 8 seconds.
+
+- With `live` and `desktop`, the first few seconds of a break are heard, and the game's
+  sound returns about 4 seconds late.
+- With `stream`, picture and sound are held back 5 seconds, so most breaks are replaced
+  from start to end.
+- It needs 10 seconds of game before it can notice a break, so start it during play.
+- Anything without a crowd counts as a break: a studio halftime show, for instance. A
+  commercial with stadium noise can bring the sound back early. Quiet sports (golf,
+  tennis, empty arenas) will not work well.
+- By the sound alone, no break lasts longer than 6 minutes, or 25 if the crowd is clearly gone
+  (halftime); after that the sound always comes back.
+- Once a break has seemed to be over when it was not, the crowd has to be back for 8 s, not 2.
+- With `--ads-log`, a restart within 10 minutes remembers what this game's crowd sounds like.
+
+With `desktop` on Linux (X11), the screen is a much better guide than the sound. Channels lay a
+faint logo over a corner of their own broadcast, but not over commercials. Learn it once per
+channel, while a game is on full screen (90 s), then use it:
+
+```sh
+clear-my-ears learn-logo espn
+clear-my-ears desktop --ads mute --ads-screen
+```
+
+It looks once a second and changes its mind after two looks. Until it has seen a known logo it goes by
+the sound. Score displays are not used: they go away during replays, and tickers show other games.
+Learned logos are in `~/.config/clear-my-ears/logos`. So far this was tried on one ESPN game.
+
+**When it is wrong**, press the correction button: `pkill -USR2 -x clear-my-ears`. It
+switches between break and game at once and keeps it that way until the sound clearly
+changes.
+
+**Check it on a recording first.** This lists the breaks it notices, much faster than
+real time:
+
+```sh
+clear-my-ears find-ads game.mkv
+```
+
+If a break is missed, run with `--ads-log ~/ads.log` and note the time. The file gets the
+detector's measurements, as numbers; no sound is recorded.
+
 ## Controls
 
 - On/off while running: `pkill -USR1 -x clear-my-ears` (wire this to a button).
@@ -75,6 +134,8 @@ ffmpeg -f v4l2 -input_format mjpeg -i /dev/video0 -f alsa -i hw:1 \
   what remains is mostly sound card buffering, which `--buffer low` reduces.
 - `--front`: surround sources whose announcer also bleeds into front left/right.
 - `--dual`: stereo sources whose announcer is not panned to the middle.
+
+- `--ads`, and the correction button for it: see [Commercial breaks](#commercial-breaks).
 
 ## Hardware
 
@@ -178,6 +239,24 @@ Automated tests (`pytest`) cover:
 - pipe in / pipe out, the `--play` hand-off and the on/off switch
 - `live` passthrough returns the input samples unchanged and without the engine's
   delay, and switching does not click (simulated; not yet run on a sound card)
+
+Commercial breaks were tried on mock broadcasts mixed from recorded crowds, synthetic
+announcers and advertising jingles. On a set kept apart from choosing the settings (40
+minutes, 16 breaks) every break was noticed, and:
+
+| | commercials still heard | game wrongly replaced |
+|---|---|---|
+| `live`, `desktop` | 16% | 14% (mostly the late return) |
+| `stream` | 12% | 9% |
+
+The mock breaks are only about 90 seconds apart, which makes the late return look worse than
+it is with real ones.
+
+On a real bowl game on ESPN, played in a browser on the mini PC, the sound alone was not good
+enough: it muted late and let noisy commercials back in. With `--ads-screen`, the first full break
+(2 min 45 s) was muted from its first seconds to its end, and nothing was muted during play. In 140
+pictures of that broadcast the logo scored 0.59 or more during the game and 0.18 or less in
+commercials; the check takes about 0.2% of a processor core. One game on one channel is not much of a test.
 
 Not yet tried on real equipment: playback on a TV (`--play`), the `live` sound
 card loop, and the capture-card recipe. The test mixes use a studio voice over

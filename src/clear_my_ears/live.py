@@ -18,7 +18,8 @@ from typing import Callable, Sequence
 
 import numpy as np
 
-from .engine import Engine
+from .ads import AdBreaks
+from .engine import DEFAULT_LAYOUTS, Engine
 
 HOP = 480  # the engine works in 10 ms hops; using the same block size adds no extra buffering
 FULL_SCALE = 2.0**31
@@ -49,15 +50,19 @@ class Switcher:
         return np.clip(out.astype(np.float64), -FULL_SCALE, FULL_SCALE - 1).astype(np.int32)
 
 
-def pump(read, write, engine: Engine, is_enabled: Callable[[], bool], keep_going: Callable[[], bool]) -> int:
-    """Move audio from `read` to `write`, cleaned or passed through. Returns the hops processed."""
+def pump(
+    read, write, engine: Engine, is_enabled: Callable[[], bool], keep_going: Callable[[], bool], ads: AdBreaks | None = None
+) -> int:
+    """Move audio from `read` to `write`, cleaned or passed through, with commercial breaks
+    replaced if `ads` is given. Returns the hops processed."""
     switcher = Switcher(engine, is_enabled())
     hops = 0
     while keep_going():
         block = read(HOP)
         if block is None:
             break
-        write(switcher.process(block, is_enabled()))
+        out = switcher.process(block, is_enabled())
+        write(ads.process(block / FULL_SCALE, out) if ads else out)
         hops += 1
     return hops
 
@@ -80,10 +85,12 @@ def run(
     buffer: str | float = "high",
     is_enabled: Callable[[], bool] = lambda: True,
     keep_going: Callable[[], bool] = lambda: True,
+    ads: dict | None = None,  # options for AdBreaks
     **engine_options,
 ) -> None:
     sd = _sounddevice()
     engine = Engine(channels, channel_names, **engine_options)
+    breaks = None if ads is None else AdBreaks(channels, channel_names or DEFAULT_LAYOUTS.get(channels), **ads)
     glitches = 0
 
     with sd.Stream(
@@ -116,7 +123,7 @@ def run(
             glitches += bool(stream.write(block))
 
         try:
-            pump(read, write, engine, is_enabled, keep_going)
+            pump(read, write, engine, is_enabled, keep_going, breaks)
         except KeyboardInterrupt:
             pass
     if glitches:

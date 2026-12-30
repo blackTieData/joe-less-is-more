@@ -18,6 +18,7 @@ from typing import Callable
 import av
 import numpy as np
 
+from .ads import LOOKAHEAD_S, AdBreaks
 from .engine import Engine
 
 RATE = Engine.sample_rate
@@ -62,9 +63,14 @@ def run(
     audio_codec: str = "aac",
     audio_index: int = 0,
     is_enabled: Callable[[], bool] = lambda: True,
+    ads: dict | None = None,
     **engine_options,
 ) -> Summary:
     """Read `src`, write `dst` with the commentary removed.
+
+    With `ads` (options for `AdBreaks`), commercial breaks are replaced as well. That
+    holds the output back by a few seconds, picture and sound alike, so that a break is
+    replaced from its first to its last moment.
 
     Both may be paths, URLs, open binary files, or "-" for stdin / stdout.
     """
@@ -83,6 +89,9 @@ def run(
         layout = _layout(a_in.codec_context)
         names = [c.name for c in layout.channels]
         engine = Engine(len(names), names, **engine_options)
+        breaks = None
+        if ads is not None:
+            breaks = AdBreaks(len(names), names, lookahead_s=LOOKAHEAD_S, delay=engine.latency, **ads)
 
         copies = {v.index: out.add_stream_from_template(v, opaque=True) for v in inp.streams.video}
         a_out = out.add_stream(audio_codec, rate=RATE, layout=layout.name)
@@ -114,7 +123,9 @@ def run(
                 if first_pts is None:
                     first_pts = round((frame.pts or 0) * frame.time_base * RATE)
                 engine.enabled = is_enabled()
-                emit(engine.process(frame.to_ndarray().T))
+                original = frame.to_ndarray().T
+                cleaned = engine.process(original)
+                emit(breaks.process(original, cleaned) if breaks else cleaned)
 
         for packet in inp.demux(list(inp.streams.video) + [a_in]):
             if packet.stream.index in copies:
@@ -127,7 +138,11 @@ def run(
                     feed(resampler.resample(decoded))
         feed(resampler.resample(None))
         if first_pts is not None:
-            emit(engine.flush())
+            rest = engine.flush()
+            if breaks:
+                emit(breaks.process(np.zeros((0, len(names))), rest))
+                rest = breaks.flush()
+            emit(rest)
         out.mux(a_out.encode(None))
 
     return Summary(written / RATE, time.monotonic() - started, len(names), engine.buses)

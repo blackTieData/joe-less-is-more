@@ -8,6 +8,8 @@ import signal
 import subprocess
 import sys
 
+import numpy as np
+
 from . import model
 
 
@@ -27,11 +29,73 @@ class Switch:
         return self.on
 
 
+class Button:
+    """Pressed by SIGUSR2 (e.g. `pkill -USR2 -x clear-my-ears`); each press is reported once."""
+
+    def __init__(self):
+        self.pressed = False
+        if hasattr(signal, "SIGUSR2"):
+            signal.signal(signal.SIGUSR2, self._press)
+
+    def _press(self, *_):
+        self.pressed = True
+
+    def __call__(self) -> bool:
+        was, self.pressed = self.pressed, False
+        return was
+
+
+def _ads(args) -> dict | None:
+    button = Button()  # also without --ads, where the signal would otherwise end the program
+    if args.ads is None:
+        return None
+    options = {"source": args.ads, "volume_db": args.ads_volume, "corrected": button, "log": args.ads_log}
+    if getattr(args, "ads_screen", False):
+        from . import screen
+
+        files = sorted(screen.LOGOS.glob("*.npz"))
+        if not files:
+            raise SystemExit("no channel logo known yet: run `clear-my-ears learn-logo CHANNEL` during a game")
+        options["screen"] = screen.Screen(files).game
+    return options
+
+
+def _name(text: str) -> str:
+    if not text or text.startswith(".") or "/" in text:
+        raise argparse.ArgumentTypeError("use a plain name")
+    return text
+
+
+def _learn_logo(args) -> int:
+    from itertools import islice
+
+    from . import screen
+
+    print(f"looking at the screen for {screen.LEARN_S} s; the game has to be on, full screen", file=sys.stderr)
+    try:
+        known = screen.learn(islice(screen.Grabber().pictures(), int(screen.LEARN_S / screen.CHECK_S)))
+    except (ValueError, OSError) as e:
+        raise SystemExit(f"nothing learned: {e}") from None
+    screen.LOGOS.mkdir(parents=True, exist_ok=True)
+    np.savez(screen.LOGOS / f"{args.channel}.npz", **known)
+    print(f"learned the logo of {args.channel}, at line {known['top']}, column {known['left']}", file=sys.stderr)
+    return 0
+
+
 def _engine_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--off", action="store_true", help="start with removal switched off (SIGUSR1 toggles)")
     p.add_argument("--front", action="store_true", help="surround sources: also clean the front left/right pair")
     p.add_argument("--dual", action="store_true", help="stereo: clean left and right separately (off-center commentary)")
     p.add_argument("--threads", type=int, default=1, help="CPU threads per model instance (default 1)")
+    p.add_argument(
+        "--ads",
+        metavar="mute|SOURCE",
+        help='during commercial breaks: "mute", or a sound file or stream URL to play instead (SIGUSR2 corrects a mistake)',
+    )
+    p.add_argument("--ads-log", metavar="FILE", help="add the detector's measurements (numbers, no sound) to FILE")
+    p.add_argument(
+        "--ads-volume", type=float, default=0.0, metavar="DB", help="louder (+) or quieter (-) than the game (default 0)"
+    )
 
 
 def _player() -> list[str]:
@@ -48,6 +112,7 @@ def _stream(args) -> int:
     if not args.play and args.output is None:
         raise SystemExit("give -o OUTPUT or --play")
     options = dict(kv.split("=", 1) for kv in args.input_option)
+    ads = _ads(args)
     player = subprocess.Popen(_player(), stdin=subprocess.PIPE) if args.play else None
     try:
         summary = media.run(
@@ -59,6 +124,7 @@ def _stream(args) -> int:
             audio_codec=args.audio_codec,
             audio_index=args.audio_stream,
             is_enabled=Switch(not args.off),
+            ads=ads,
             front=args.front,
             dual=args.dual,
             threads=args.threads,
@@ -98,6 +164,7 @@ def _live(args) -> int:
         channel_names=args.layout.split(",") if args.layout else None,
         buffer=buffer,
         is_enabled=Switch(not args.off),
+        ads=_ads(args),
         front=args.front,
         dual=args.dual,
         threads=args.threads,
@@ -116,9 +183,23 @@ def _desktop(args) -> int:
         args.output,
         latency_ms=args.latency,
         is_enabled=Switch(not args.off),
+        ads=_ads(args),
         dual=args.dual,
         threads=args.threads,
     )
+    return 0
+
+
+def _find_ads(args) -> int:
+    from . import ads
+
+    def clock(seconds):
+        return f"{int(seconds) // 3600}:{int(seconds) // 60 % 60:02}:{int(seconds) % 60:02}"
+
+    breaks = ads.find(args.input, args.audio_stream)
+    for start, end in breaks:
+        print(f"{clock(start)} - {clock(end)}  ({end - start:.0f} s)")
+    print(f"{len(breaks)} commercial breaks, {sum(b - a for a, b in breaks) / 60:.1f} minutes", file=sys.stderr)
     return 0
 
 
@@ -151,8 +232,20 @@ def main(argv: list[str] | None = None) -> int:
     k.add_argument("--output", help="real sound output to send to (default: the current one; see --list)")
     k.add_argument("--list", action="store_true", help="list sound outputs and exit")
     k.add_argument("--latency", type=int, default=30, metavar="MS", help="buffering on each side (default 30)")
+    k.add_argument(
+        "--ads-screen", action="store_true", help="with --ads: look for the channel's logo on the screen (see learn-logo)"
+    )
     _engine_args(k)
     k.set_defaults(func=_desktop)
+
+    g = sub.add_parser("learn-logo", help="learn a channel's logo from the screen, during a game, for --ads-screen")
+    g.add_argument("channel", type=_name, help="a name for it, e.g. espn")
+    g.set_defaults(func=_learn_logo)
+
+    b = sub.add_parser("find-ads", help="list the commercial breaks in a recording, to check how well they are noticed")
+    b.add_argument("input", help="path or URL")
+    b.add_argument("--audio-stream", type=int, default=0, help="which audio stream to use (default 0)")
+    b.set_defaults(func=_find_ads)
 
     d = sub.add_parser("devices", help="list sound cards")
     d.set_defaults(func=lambda a: print(__import__("clear_my_ears.live", fromlist=["x"]).list_devices()) or 0)

@@ -21,6 +21,7 @@ from typing import Callable
 
 import numpy as np
 
+from .ads import AdBreaks
 from .engine import Engine
 from .live import HOP, pump
 
@@ -114,12 +115,14 @@ def run(
     latency_ms: int = 30,
     is_enabled: Callable[[], bool] = lambda: True,
     keep_going: Callable[[], bool] = lambda: True,
+    ads: dict | None = None,  # options for AdBreaks
     **engine_options,
 ) -> None:
     for tool in ("pactl", "parec", "pacat"):
         if not shutil.which(tool):
             raise SystemExit(f"{tool} is missing: sudo apt install pulseaudio-utils")
     engine = Engine(CHANNELS, **engine_options)  # first, so a failure leaves the sound setup alone
+    breaks = None if ads is None else AdBreaks(CHANNELS, **ads)
     _remove_leftovers()
     previous = _pactl("get-default-sink")
     real = outputs()
@@ -156,7 +159,7 @@ def run(
             return np.frombuffer(data, np.int32).reshape(-1, CHANNELS) if len(data) == BLOCK_BYTES else None
 
         writer = Writer(play.stdin, latency_ms)
-        pump(read, writer, engine, is_enabled, keep_going)
+        pump(read, writer, engine, is_enabled, keep_going, breaks)
         if keep_going():
             print("the sound system closed the connection", file=sys.stderr)
     except KeyboardInterrupt:
